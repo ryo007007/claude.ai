@@ -36,7 +36,7 @@
 #include "MarketEngines/CExitZoneRRFilter.mqh"
 
 //---------------- 入力パラメタ ----------------
-input string InpSymbols = "USDJPY,EURUSD,GBPUSD,AUDUSD,NZDUSD,USDCAD,USDCHF,EURJPY,GBPJPY,AUDJPY,NZDJPY,CADJPY,CHFJPY,EURGBP,GBPCHF,EURCAD,EURCHF,AUDNZD,CADCHF,AUDCHF,GBPCAD,AUDCAD,EURAUD,GBPAUD,EURNZD,GOLD,BTCUSD,US30Cash,Nasdaq";
+input string InpSymbols = "USDJPY,EURUSD,GBPUSD,AUDUSD,NZDUSD,USDCAD,USDCHF,EURJPY,GBPJPY,AUDJPY,NZDJPY,CADJPY,CHFJPY,EURGBP,GBPCHF,EURCAD,EURCHF,AUDNZD,CADCHF,AUDCHF,GBPCAD,AUDCAD,EURAUD,GBPAUD,EURNZD,NZDCHF,GOLD,BTCUSD,US30Cash,Nasdaq";
 
 input group "=== 監視する時間足 ==="
 input bool ScanD1  = false;  // 日足
@@ -98,6 +98,10 @@ input bool InpEMAAlignUseM15    = true;  // 15分足200EMAもアライメント�
 input bool InpEMAAlignShowEQS   = true;  // 行表示にEQS(エントリー品質スコア)を表示 (v2.0)
 input bool InpEMAAlignShowZone  = true;  // 行表示にゾーンラベルを表示 (v2.0)
 input bool InpEMAAlignShowDivergence = true; // ダイバージェンス検出を表示 (v2.0)
+
+input group "=== H4 200EMA 方向フィルター (A1) ==="
+input bool   InpH4EMA_DirectionFilter = false; // true=上は買いのみ / 下は売りのみ。false=今まで通り
+input double InpH4EMA_FilterBandATR   = 0.2;   // 幅 = H4 ATR × この数字。0.1=狭い / 0.2=普通 / 0.3=広い
 
 input group "=== 急変検知との連携 ==="
 input bool UseSpikeOverride  = true;  // 急変を検知したら圧縮表示を解除して「急変」として示する
@@ -179,6 +183,9 @@ ST_Result       g_st[];                      // Supertrend結果（追加）
 DON_Result      g_don[];                     // Donchian結果（追加）
 HARM_DRAW_MODE  g_harmDrawMode = HARM_DRAW_FULL; // ハーモニック 描画モード
 EMA_ALIGN_Result g_emaAlign[];                   // symbolごのEMAアライメント結果
+int g_h4FilterState[]; // H4フィルターの状態。1=買いのみ / -1=売りのみ / 0=なし(全部消す)
+int g_h4EMAHandle = INVALID_HANDLE; // EMA OFFでも、H4 200EMAだけ、見るため
+double g_h4EMA_Prev = 0.0; // 10本前の、200EMA
 
 // AI用グローバル変数は AI_Integration_Patch.mqh 側で宣言する
 // ここで宣言すると二重定義エラーになるので、ここでは宣言しない
@@ -576,6 +583,54 @@ int CascadeCount(const string sym)
    return cnt;
   }
 
+// H4 200EMAフィルター A1 + 幅
+// 1=買いのみ / -1=売りのみ / 0=なし
+// 一度、買いのみになったら、反対側まで行かないと、変わらない。チカチカ防止
+int H4FilterUpdate(const int si)
+  {
+   if(!InpH4EMA_DirectionFilter) return 0;
+   if(si < 0 || si >= g_symbolCount) return 0;
+
+   // EMA ONのときは、今まで通り
+   if(InpEMAAlignEnable)
+     {
+      if(!g_emaAlign[si].ready) return g_h4FilterState[si];
+      EMA_ALIGN_Result ea = g_emaAlign[si];
+      double band = ea.atrH4 * InpH4EMA_FilterBandATR;
+      if(band < 0) band = 0;
+      int cur = g_h4FilterState[si];
+      if(cur != 1 && ea.distH4 > band && ea.slopeH4 > 0) cur = 1;
+      else if(cur != -1 && ea.distH4 < -band && ea.slopeH4 < 0) cur = -1;
+      g_h4FilterState[si] = cur;
+      return cur;
+     }
+
+   // EMA OFFのときは、ここだけ、別で、計算する
+   // 今のチャートの通貨だけ、見る。他の通貨は、前のまま
+   if(g_symbols[si] != _Symbol) return g_h4FilterState[si];
+   if(g_h4EMAHandle == INVALID_HANDLE) return g_h4FilterState[si];
+
+   double emaNowBuf[1];
+   double emaPrevBuf[1];
+   if(CopyBuffer(g_h4EMAHandle, 0, 0, 1, emaNowBuf) != 1) return g_h4FilterState[si];
+   if(CopyBuffer(g_h4EMAHandle, 0, 10, 1, emaPrevBuf) != 1) return g_h4FilterState[si];
+
+   double emaNow = emaNowBuf[0];
+   double emaPrev = emaPrevBuf[0];
+   double slope = emaNow - emaPrev; // 傾き = 値の差
+   double price = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double dist = price - emaNow; // 価格 - 200EMA
+
+   // ATRが、無いときは、幅を、0に、する。EMAが、基準になる
+   double band = 0.0;
+   int cur2 = g_h4FilterState[si];
+   if(cur2 != 1 && dist > band && slope > 0) cur2 = 1;
+   else if(cur2 != -1 && dist < -band && slope < 0) cur2 = -1;
+
+   g_h4FilterState[si] = cur2;
+   return cur2;
+  }
+
 string FilterModeText()
   {
    if(g_filterMode == 1) return "表示: 発射のみ";
@@ -744,6 +799,9 @@ int OnInit()
    ArrayResize(g_lastOutcome, g_scanTotal);
    ArrayResize(g_lastOutcomeTime, g_scanTotal);
    ArrayResize(g_emaAlign, g_symbolCount); // symbol分だけ
+   ArrayResize(g_h4FilterState, g_symbolCount);
+   for(int si0b = 0; si0b < g_symbolCount; si0b++)
+      g_h4FilterState[si0b] = 0;
    for(int si0 = 0; si0 < g_symbolCount; si0++)
      {
       ZeroMemory(g_emaAlign[si0]); // ← ゴミを消す。ready=false, eqs=0 になる
@@ -793,7 +851,9 @@ int OnInit()
          if(!CCOMP_InitInstance(g_scan[idx], g_symbols[si], g_tfList[ti]))
             PrintFormat("初期化失敗: %s %s", g_symbols[si], EnumToString(g_tfList[ti]));
         }
-
+   // フィルター用：今のチャートの、H4 200EMAだけ、作る
+   g_h4EMAHandle = iMA(_Symbol, PERIOD_H4, 200, 0, MODE_EMA, PRICE_CLOSE);
+   g_h4EMA_Prev = 0.0;
    REL_Init(g_symbols, g_symbolCount, g_tfList, g_tfCount);
 
    SLG_Init();
@@ -1034,8 +1094,12 @@ if(InpEMAAlignEnable)
         }
       // 失敗したら、何もしない → 前の数字が、残る
      }
-  }
+   } // ← if(InpEMAAlignEnable) の、終わり
    
+   // H4フィルターの状態を、更新する
+   for(int si2 = 0; si2 < g_symbolCount; si2++)
+      H4FilterUpdate(si2);
+     
    EVT_Refresh();
    REL_Update();
 
@@ -1425,6 +1489,24 @@ if(InpEMAAlignEnable)
 
       if(!PassFilter(0, dispState)) continue;
 
+      // H4フィルター A1：圧縮・発射だけ、切る。急変・ウォルフは、そのまま      
+      if(InpH4EMA_DirectionFilter)
+        {
+         int siF = i / g_tfCount;
+         int fState = (siF >= 0 && siF < g_symbolCount) ? g_h4FilterState[siF] : 0;
+         if(fState == 0) continue; // なし → 全部、消す
+
+         // EMA ONのときだけ、EMAの方向も、見る
+         // EMA OFFのときは、フィルターの状態だけで、決める
+         if(InpEMAAlignEnable)
+           {
+            int eDir = (siF >= 0 && siF < g_symbolCount) ? g_emaAlign[siF].dir : 0;
+            if(fState == 1 && eDir != 1) continue; // 買いのみ → 売りは、消す
+            if(fState == -1 && eDir != -1) continue; // 売りのみ → 買いは、消す
+           }
+         // EMA OFFのときは、ここで、終わり。fStateだけで、通る
+        }
+
       candIdx[n]  = i;
       candKind[n] = 0;
       double baseKey = (double)g_scan[i].score;
@@ -1555,7 +1637,7 @@ if(InpEMAAlignEnable)
               }
             stateLabel = PadToDisplayWidth(stateLabel, 6);
 
-            line = StringFormat("#%02d %-8s %-4s %s Sc%d Δ%+d Age%d |",
+            line = StringFormat("#%02d %-8s %-4s %s Sc%d Δ%+d Age%d",
                                 transitionRank, inst.symbol, tfName, stateLabel,
                                 inst.score, inst.delta, inst.age);
            }
@@ -1588,7 +1670,6 @@ if(InpEMAAlignEnable)
                  {
                   line += StringFormat("  予兆%3.0f%%%s", rrL.pct, rrL.dir > 0 ? "↑" : (rrL.dir < 0 ? "↓" : ""));
                  }
-               line += " |";
               }
            }
         }
@@ -1634,15 +1715,6 @@ if(InpEMAAlignEnable)
             if(InpEMAAlignShowDivergence && g_emaAlign[siEMA].divergence != 0)
                emaMark += (g_emaAlign[siEMA].divergence > 0 ? "↗" : "↘");
 
-            if(kind == 1)
-              {
-               line += emaMark;
-              }
-            else if(StringSubstr(line, StringLen(line) - 2) == " |")
-              {
-               line = StringSubstr(line, 0, StringLen(line) - 2) + emaMark + " |";
-              }
-            else
                line += emaMark;
            }
         }
@@ -1651,7 +1723,7 @@ if(InpEMAAlignEnable)
       int cascadeShow = CascadeCount(inst.symbol);
       if(kind == 0 && cascadeShow >= 2)
         {
-         string cascadeMark = (cascadeShow >= 3) ? " ★★連鎖" : " ★連鎖";
+         string cascadeMark = " 連鎖";
          // 行の後ろに足す。色は、そのまま（行の色を変えない）
          line += cascadeMark + StringFormat("(%d足)", cascadeShow);
          // 連鎖してたら、行の色を明るくする（見やすくするため）
@@ -1747,6 +1819,18 @@ if(InpEMAAlignEnable)
                      _Symbol, EnumToString((ENUM_TIMEFRAMES)_Period), idxExit,
                      (idxExit >= 0 ? (g_st[idxExit].ready ? 1 : 0) : -1),
                      (idxExit >= 0 ? g_st[idxExit].dir : 0), exitDir);
+
+      // H4フィルター A1：EXITも、切る
+      if(InpH4EMA_DirectionFilter && exitDir != 0)
+        {
+         int siE = -1;
+         for(int s = 0; s < g_symbolCount; s++)
+            if(g_symbols[s] == _Symbol) { siE = s; break; }
+         int fStateE = (siE >= 0) ? g_h4FilterState[siE] : 0;
+         if(fStateE == 0) exitDir = 0;              // なし → EXIT、消す
+         else if(fStateE == 1 && exitDir != 1) exitDir = 0;  // 買いのみ → 売り、消す
+         else if(fStateE == -1 && exitDir != -1) exitDir = 0; // 売りのみ → 買い、消す
+        }
 
       if(exitDir != 0 && idxExit >= 0)
         {
@@ -2140,21 +2224,21 @@ void DrawDetailPanel()
       // 詳細パネルに出来高情報を表示
       if(g_vol[idx].ready)
         {
-         lines[L] = StringFormat("  出来高: %s %.2f (平均%.0f)",
+         lines[L] = StringFormat("  出来高: %s %.2f (平均%.0f) / Vol↑=多い / Vol↓=少ない / Vol→=普通",
                                  g_vol[idx].state > 0 ? "Vol↑" :
                                  g_vol[idx].state < 0 ? "Vol↓" : "Vol→",
-                                 g_vol[idx].ratio, g_vol[idx].volAvg);
+                                 g_vol[idx].ratio, g_vol[idx].volAvg);                        
          clrs[L]  = base; L++;
         }
 
       // 詳細パネルにTTM Squeeze情報を表示 (追加)
       if(g_ttm[idx].ready)
         {
-         lines[L] = StringFormat("  TTM: %s Mom%s %.5f",
+         lines[L] = StringFormat("  TTM: %s Mom%s %.5f / SQZ中=圧縮中 / SQZ解除=動き出した",
                                  g_ttm[idx].squeeze ? "SQZ中" :
                                  g_ttm[idx].released ? "SQZ解除" : "SQZなし",
                                  g_ttm[idx].momDir > 0 ? "↑" : (g_ttm[idx].momDir < 0 ? "↓" : "→"),
-                                 g_ttm[idx].momentum);
+                                 g_ttm[idx].momentum);                        
          clrs[L]  = base; L++;
         }
 
@@ -2166,28 +2250,28 @@ void DrawDetailPanel()
          else if(g_rsi[idx].divDir < 0) rsiDivText = "売りダイバージェンス（RSI下落 / 価格上昇）";
          else                           rsiDivText = "ダイバージェンスなし";
 
-         lines[L] = StringFormat("  [RSI] %.1f %s", g_rsi[idx].rsiNow, rsiDivText);
+         lines[L] = StringFormat("  [RSI] %.1f %s / 価格とRSIの向きが逆=反転の兆し", g_rsi[idx].rsiNow, rsiDivText);
          clrs[L]  = (g_rsi[idx].divDir != 0) ? clrAqua : clrWhite; L++;
         }
 
       // Supertrend（追加）
       if(g_st[idx].ready)
         {
-         lines[L] = StringFormat("  ST: %s %.5f (%d本継続%s)",
+         lines[L] = StringFormat("  ST: %s %.5f (%d本継続%s) / 価格が線より上=上昇 / 下=下降",
                                  g_st[idx].dir > 0 ? "上昇" : "下降",
                                  g_st[idx].line,
                                  g_st[idx].trendBars,
-                                 g_st[idx].flipped ? " / 反転" : "");
+                                 g_st[idx].flipped ? " / 反転" : "");                                 
          clrs[L]  = (g_st[idx].dir > 0) ? clrDodgerBlue : clrHotPink; L++;
         }
 
       // Donchian（追加）
       if(g_don[idx].ready)
         {
-         lines[L] = StringFormat("  DON: %s (上%.5f / 下%.5f)",
+         lines[L] = StringFormat("  DON: %s (上%.5f / 下%.5f) / 上=高値を抜けた / 下=安値を抜けた",
                                  g_don[idx].dir > 0 ? "上ブレイク" :
                                  g_don[idx].dir < 0 ? "下ブレイク" : "レンジ内",
-                                 g_don[idx].upper, g_don[idx].lower);
+                                 g_don[idx].upper, g_don[idx].lower);                                 
          clrs[L]  = (g_don[idx].dir > 0) ? clrDodgerBlue : (g_don[idx].dir < 0 ? clrHotPink : clrWhite); L++;
         }
 
@@ -2514,21 +2598,6 @@ void DrawDetailPanel()
      }
 
    // 凡例：一覧の短い表記の意味
-   lines[L] = "  [凡例] Vol↑=出来高が平均より多い / Vol↓=少ない / Vol→=普通";
-   clrs[L] = clrWheat; L++;
-
-   lines[L] = "  [凡例] TTM SQZ中=BB幅がKeltner内に収まって圧縮中 / SQZ解除=圧縮が解けて動き出した";
-   clrs[L] = clrWheat; L++;
-
-   lines[L] = "  [凡例] RSIダイバージェンス=価格とRSIの向きが逆。反転の兆し";
-   clrs[L] = clrWheat; L++;
-
-   lines[L] = "  [凡例] ST=Supertrendの線。価格が線より上なら上昇、下なら下降";
-   clrs[L] = clrWheat; L++;
-
-   lines[L] = "  [凡例] DON=Donchian。上ブレイク=直近の高値を抜けた / 下ブレイク=安値を抜けた";
-   clrs[L] = clrWheat; L++;
-
    lines[L] = "  [凡例] (浅戻り)=EMAまでの戻りが浅い / (深押し)=EMAまでの押しが深い。ゾーンの位置です";
    clrs[L] = clrWheat; L++;
 
