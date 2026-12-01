@@ -769,7 +769,9 @@ int OnInit()
 
    g_scanTotal = g_symbolCount * g_tfCount;
    ArrayResize(g_scan, g_scanTotal);
-
+   
+   ArrayResize(g_lastRowText, MaxRows);
+   ArrayResize(g_lastRowColor, MaxRows);
    ArrayResize(g_spikeUntil, g_scanTotal);
    ArrayResize(g_spikeUp,    g_scanTotal);
    ArrayResize(g_spikeRatio, g_scanTotal);
@@ -954,6 +956,12 @@ int OnInit()
 
 void OnDeinit(const int reason)
   {
+   if(g_h4EMAHandle != INVALID_HANDLE)
+     {
+      IndicatorRelease(g_h4EMAHandle);
+      g_h4EMAHandle = INVALID_HANDLE;
+     }
+  
    EventKillTimer();
    for(int i = 0; i < g_scanTotal; i++)
       CCOMP_ReleaseInstance(g_scan[i]);
@@ -1756,6 +1764,14 @@ if(InpEMAAlignEnable)
          line += "（押し-戻し-）";
      }
 
+     //--- 底スコアC：AIとは、別
+     if(idx >= 0)
+     {
+      string bottomReason = "";
+      int bottomScore = BottomScoreCalc(idx, bottomReason);
+      if(bottomScore >= 50)
+      line += StringFormat(" 底%d", bottomScore);
+     }
      // AI予測を追加
      string feat = StringFormat("score=%d;delta=%d", inst.score, inst.delta);
      AI_UpdateRow(idx, kind, line, rowClr, feat);
@@ -2115,8 +2131,56 @@ void SetDetailLine(const int j, const int total, const string text, const color 
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
   }
 
-void DrawDetailPanel()
+// 底スコアC：AIとは、別。反転の、形の、点数
+int BottomScoreCalc(const int idx, string &reason)
   {
+   int score = 0;
+   reason = "";
+
+   CCOMP_STATE st = DisplayStateForRow(idx);
+   if(st == CCOMP_STRONG_COMPRESSION || st == CCOMP_TIGHT_COMPRESSION || st == CCOMP_TRANSITION)
+     {
+      score += 20;
+      reason += "圧縮 ";
+     }
+
+   if(TDS_Enable && g_td[idx].ready && g_td[idx].recent)
+     {
+      score += 20;
+      reason += "TD完了 ";
+     }
+
+   if(WLF_Enable && g_wlf[idx].ready && g_wlf[idx].found && g_wlf[idx].state == 2)
+     {
+      score += 20;
+      reason += "ウォルフP5 ";
+     }
+
+   if(HARM_Enable && g_harm[idx].ready && g_harm[idx].found)
+     {
+      score += 15;
+      reason += "ハーモニック ";
+     }
+
+   if(RSI_Enable && g_rsi[idx].ready && g_rsi[idx].divDir != 0)
+     {
+      score += 15;
+      reason += "RSIダイバ ";
+     }
+
+   if(g_st[idx].ready && g_st[idx].flipped)
+     {
+      score += 10;
+      reason += "ST反転 ";
+     }
+
+   if(score > 100) score = 100;
+   if(StringLen(reason) == 0) reason = "反転の形なし";
+   return score;
+  }
+
+void DrawDetailPanel()  
+    {
    if(!ShowDetailPanel)
      {
       ObjectsDeleteAll(0, "CCOMP_Scan_Detail_");
@@ -2595,6 +2659,18 @@ void DrawDetailPanel()
         }
      }
 
+   //--- 底スコアC：AIとは、別
+   if(idx >= 0)
+   {
+    string bottomReason = "";
+    int bottomScore = BottomScoreCalc(idx, bottomReason);
+    lines[L] = StringFormat("  [底スコア] %d/100  %s", bottomScore, bottomReason);
+    clrs[L] = (bottomScore >= 70 ? clrAqua : (bottomScore >= 50 ? clrYellow : clrWhite));
+    L++;
+
+    lines[L] = "  底スコアは、確率ではありません。反転の形が、どれだけ揃ってるかの点数です";
+    clrs[L] = clrWheat; L++;
+   }
    // 凡例：一覧の短い表記の意味
    lines[L] = "  [凡例] (浅戻り)=EMAまでの戻りが浅い / (深押し)=EMAまでの押しが深い。ゾーンの位置です";
    clrs[L] = clrWheat; L++;

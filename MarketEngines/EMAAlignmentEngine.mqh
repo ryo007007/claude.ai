@@ -184,7 +184,49 @@ bool EMA_ValueFromClose(const string symbol, const ENUM_TIMEFRAMES tf,
      }
    return false;
   }
+//+------------------------------------------------------------------+
+//| 1回の CopyClose で、4つの shift の EMA を、出す                  |
+//| 古い関数と、答えは、同じ。軽くするためだけ                       |
+//+------------------------------------------------------------------+
+bool EMA_ValueFromClose_Multi(const string symbol, const ENUM_TIMEFRAMES tf,
+                              const int emaPeriod,
+                              const int shift1, double &out1,
+                              const int shift2, double &out2,
+                              const int shift3, double &out3,
+                              const int shift4, double &out4)
+  {
+   out1 = 0.0;
+   out2 = 0.0;
+   out3 = 0.0;
+   out4 = 0.0;
 
+   int maxShift = shift1;
+   if(shift2 > maxShift) maxShift = shift2;
+   if(shift3 > maxShift) maxShift = shift3;
+   if(shift4 > maxShift) maxShift = shift4;
+
+   int minShift = shift1;
+   if(shift2 < minShift) minShift = shift2;
+   if(shift3 < minShift) minShift = shift3;
+   if(shift4 < minShift) minShift = shift4;
+
+   int need = maxShift + emaPeriod + 50;
+   double close[];
+   ArraySetAsSeries(close, true);
+   if(CopyClose(symbol, tf, 0, need, close) != need) return false;
+
+   double k = 2.0 / (emaPeriod + 1.0);
+   double ema = close[need - 1];
+   for(int i = need - 2; i >= minShift; i--)
+     {
+      ema = close[i] * k + ema * (1.0 - k);
+      if(i == shift1) out1 = ema;
+      if(i == shift2) out2 = ema;
+      if(i == shift3) out3 = ema;
+      if(i == shift4) out4 = ema;
+     }
+   return true;
+  }
 //+------------------------------------------------------------------+
 int EMA_SlopeDir(const double nowVal, const double oldVal, const double eps)
   {
@@ -359,25 +401,41 @@ bool EMA_AlignCompute(const string symbol, const int emaPeriod,
 
    if(useH4)
      {
-      if(!EMA_ValueFromClose(symbol, PERIOD_H4, emaPeriod, shiftNow, h4Now)) return false;
-      if(!EMA_ValueFromClose(symbol, PERIOD_H4, emaPeriod, shiftShort, h4Short)) return false;
-      if(!EMA_ValueFromClose(symbol, PERIOD_H4, emaPeriod, shiftMed, h4Med)) return false;
-      if(!EMA_ValueFromClose(symbol, PERIOD_H4, emaPeriod, shiftLong, h4Long)) return false;
+      if(!EMA_ValueFromClose_Multi(symbol, PERIOD_H4, emaPeriod,
+                                shiftNow, h4Now,
+                                shiftShort, h4Short,
+                                shiftMed, h4Med,
+                                shiftLong, h4Long)) return false;
       // ATR だけは、ハンドルのまま。ATR は、1本だけだから、安定する
       if(!EMA_GetValue(g_emaHandles[hi].hATRH4, shiftNow, atrH4)) return false;
      }
-   if(!EMA_ValueFromClose(symbol, PERIOD_H1, emaPeriod, shiftNow, h1Now)) return false;
-   if(!EMA_ValueFromClose(symbol, PERIOD_H1, emaPeriod, shiftShort, h1Short)) return false;
+ 
+     {
+     double dummy1 = 0.0, dummy2 = 0.0;
+     if(!EMA_ValueFromClose_Multi(symbol, PERIOD_H1, emaPeriod,
+                                 shiftNow, h1Now,
+                                 shiftShort, h1Short,
+                                 shiftNow, dummy1,
+                                 shiftNow, dummy2)) return false;
+     }
 
    if(useM15)
      {
-      if(!EMA_ValueFromClose(symbol, PERIOD_M15, emaPeriod, shiftNow, m15Now)) return false;
-      if(!EMA_ValueFromClose(symbol, PERIOD_M15, emaPeriod, shiftShort, m15Short)) return false;
+      double dummy1 = 0.0, dummy2 = 0.0;
+      if(!EMA_ValueFromClose_Multi(symbol, PERIOD_M15, emaPeriod,
+                                shiftNow, m15Now,
+                                shiftShort, m15Short,
+                                shiftNow, dummy1,
+                                shiftNow, dummy2)) return false;
      }
    if(useD1)
      {
-      if(!EMA_ValueFromClose(symbol, PERIOD_D1, emaPeriod, shiftNow, d1Now)) return false;
-      if(!EMA_ValueFromClose(symbol, PERIOD_D1, emaPeriod, shiftShort, d1Short)) return false;
+      double dummy1 = 0.0, dummy2 = 0.0;
+      if(!EMA_ValueFromClose_Multi(symbol, PERIOD_D1, emaPeriod,
+                                shiftNow, d1Now,
+                                shiftShort, d1Short,
+                                shiftNow, dummy1,
+                                shiftNow, dummy2)) return false;
      }
 
    double close1 = iClose(symbol, PERIOD_H1, 1);
