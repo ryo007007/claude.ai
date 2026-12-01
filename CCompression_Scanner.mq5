@@ -34,6 +34,7 @@
 #include "MarketEngines/AIPredictorEngine.mqh"
 #include "MarketEngines/AIPredictorTrainer.mqh"
 #include "MarketEngines/CExitZoneRRFilter.mqh"
+#include "MarketEngines/CurrencyStrength.mqh"
 
 //---------------- 入力パラメタ ----------------
 input string InpSymbols = "USDJPY,EURUSD,GBPUSD,AUDUSD,NZDUSD,USDCAD,USDCHF,EURJPY,GBPJPY,AUDJPY,NZDJPY,CADJPY,CHFJPY,EURGBP,GBPCHF,EURCAD,EURCHF,AUDNZD,CADCHF,AUDCHF,GBPCAD,AUDCAD,EURAUD,GBPAUD,EURNZD,NZDCHF,GOLD,BTCUSD,US30Cash,Nasdaq";
@@ -186,7 +187,8 @@ EMA_ALIGN_Result g_emaAlign[];                   // symbolごのEMAアライメ�
 int g_h4FilterState[]; // H4フィルターの状態。1=買いのみ / -1=売りのみ / 0=なし(全部消す)
 int g_h4EMAHandle = INVALID_HANDLE; // EMA OFFでも、H4 200EMAだけ、見るため
 double g_h4EMA_Prev = 0.0; // 10本前の、200EMA
-
+CCurrencyStrength g_strength; // 30.14 B案 H1 200EMA順位
+int g_h1EMAHandles[]; // 30.14 修正：H1 200EMAのハンドルを使い回す
 // AI用グローバル変数は AI_Integration_Patch.mqh 側で宣言する
 // ここで宣言すると二重定義エラーになるので、ここでは宣言しない
 #include "MarketEngines/ExitZoneEngine.mqh"
@@ -856,6 +858,15 @@ int OnInit()
    // フィルター用：今のチャートの、H4 200EMAだけ、作る
    g_h4EMAHandle = iMA(_Symbol, PERIOD_H4, 200, 0, MODE_EMA, PRICE_CLOSE);
    g_h4EMA_Prev = 0.0;
+   g_strength.InitCurrencies(); // 30.14 STEP 2-2：通貨一覧を作る
+   ArrayResize(g_h1EMAHandles, g_symbolCount);
+   for(int siH = 0; siH < g_symbolCount; siH++)
+     {
+      if(StringLen(g_symbols[siH]) == 6)
+         g_h1EMAHandles[siH] = iMA(g_symbols[siH], PERIOD_H1, 200, 0, MODE_EMA, PRICE_CLOSE);
+      else
+         g_h1EMAHandles[siH] = INVALID_HANDLE;
+     }
    REL_Init(g_symbols, g_symbolCount, g_tfList, g_tfCount);
 
    SLG_Init();
@@ -965,6 +976,8 @@ void OnDeinit(const int reason)
    EventKillTimer();
    for(int i = 0; i < g_scanTotal; i++)
       CCOMP_ReleaseInstance(g_scan[i]);
+   for(int siHR = 0; siHR < ArraySize(g_h1EMAHandles); siHR++)
+      if(g_h1EMAHandles[siHR] != INVALID_HANDLE) IndicatorRelease(g_h1EMAHandles[siHR]); 
    EMA_AlignRelease();
    ObjectsDeleteAll(0, "CCOMP_Scan_");
    ObjectsDeleteAll(0, "CCOMP_Wick_");
@@ -1025,7 +1038,7 @@ void DrawRow(const int r, const string text, const color clr)
    g_lastRowColor[r] = clr;
 
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, PanelX);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, PanelY + 16 + r * 15);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, PanelY + 32 + r * 15);
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
   }
@@ -1097,8 +1110,6 @@ if(InpEMAAlignEnable)
         {
          g_emaAlign[si] = tmp;
          EMA_AlignSaveGV(g_symbols[si], tmp); // ← これを足す
-         PrintFormat("[EMA-DBG] %s ok ready=%d dir=%d pricePos=%d distH4=%.5f atrH4=%.5f eqs=%d",
-                g_symbols[si], (int)tmp.ready, tmp.dir, tmp.pricePos, tmp.distH4, tmp.atrH4, tmp.eqs);
         }
       // 失敗したら、何もしない → 前の数字が、残る
      }
@@ -1107,6 +1118,26 @@ if(InpEMAAlignEnable)
    // H4フィルターの状態を、更新する
    for(int si2 = 0; si2 < g_symbolCount; si2++)
       H4FilterUpdate(si2);
+     
+    // 30.14 STEP 2-3：H1 200EMA順位を、作る
+   g_strength.Reset();
+   for(int si3 = 0; si3 < g_symbolCount; si3++)
+     {
+      string sym3 = g_symbols[si3];
+      if(StringLen(sym3) != 6) continue; // GOLD / BTC / US30 / Nasdaq は、飛ばす
+      SymbolSelect(sym3, true); // 30.14 修正：Market Watchに入れて、価格を取れるようにする
+      string base3 = StringSubstr(sym3, 0, 3);
+      string quote3 = StringSubstr(sym3, 3, 3);
+      double price3 = iClose(sym3, PERIOD_H1, 1);
+      if(price3 <= 0.0) continue;
+      int h3 = g_h1EMAHandles[si3];
+      if(h3 == INVALID_HANDLE) continue;
+      if(BarsCalculated(h3) < 201) continue; // まだ計算中なら、待つ
+      double emaBuf3[1];
+      if(CopyBuffer(h3, 0, 1, 1, emaBuf3) != 1) continue;
+      g_strength.AddPairResult(base3, quote3, price3, emaBuf3[0]);
+     }
+     g_strength.Finalize();   
      
    EVT_Refresh();
    REL_Update();
@@ -1581,6 +1612,13 @@ if(InpEMAAlignEnable)
    string title = StringFormat("CCompression Scanner (v1.52) [%d/%dページ %d件中 %d〜%d件] (圧縮%d件 急変%d件 ウォルフ%d件 ハーモニック%d件 / 全%d組)",
                                g_page + 1, totalPages, n, (n == 0 ? 0 : pageStart + 1), pageEnd,
                                n - nSpike - nWolfe, nSpike, nWolfe, nHarm, g_scanTotal);
+   
+      // 30.14 STEP 2-4：タイトルに、通貨強さの、1位と8位だけ、出す
+   if(g_strength.IsReady())
+      title += StringFormat(" [通貨強さ 1位 %s %.0f / 8位 %s %.0f]",
+                            g_strength.GetCurrency(0), g_strength.GetScoreByRank(0),
+                            g_strength.GetCurrency(7), g_strength.GetScoreByRank(7));
+   
    {
       string tname = "CCOMP_Scan_Title";
       if(ObjectFind(0, tname) < 0)
@@ -1598,6 +1636,31 @@ if(InpEMAAlignEnable)
       ObjectSetString(0, tname, OBJPROP_TEXT, title);
       ObjectSetInteger(0, tname, OBJPROP_COLOR, clrWhite);
    }
+
+  // 30.14 STEP 2-5：通貨強さを、タイトルの下に、別行で出す
+  {
+      string sname = "CCOMP_Scan_Strength";
+      if(ObjectFind(0, sname) < 0)
+        {
+         ObjectCreate(0, sname, OBJ_LABEL, 0, 0, 0);
+         ObjectSetInteger(0, sname, OBJPROP_FONTSIZE, 10);
+         ObjectSetString(0, sname, OBJPROP_FONT, "Consolas");
+         ObjectSetInteger(0, sname, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, sname, OBJPROP_BACK, false);
+         ObjectSetInteger(0, sname, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, sname, OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
+        }
+      string stxt = "通貨強さ：計算中...";
+      if(g_strength.IsReady())
+         stxt = StringFormat("通貨強さ H1 200EMA：1位 %s %.0f / 2位 %s %.0f / 8位 %s %.0f",
+                             g_strength.GetCurrency(0), g_strength.GetScoreByRank(0),
+                             g_strength.GetCurrency(1), g_strength.GetScoreByRank(1),
+                             g_strength.GetCurrency(7), g_strength.GetScoreByRank(7));
+      ObjectSetInteger(0, sname, OBJPROP_XDISTANCE, PanelX);
+      ObjectSetInteger(0, sname, OBJPROP_YDISTANCE, PanelY + 16);
+      ObjectSetString(0, sname, OBJPROP_TEXT, stxt);
+      ObjectSetInteger(0, sname, OBJPROP_COLOR, clrWheat);
+  }
 
    // チカチカ防止：行は全部さない。余った行だけ後で消す
    // ObjectsDeleteAll(0, "CCOMP_Scan_Row_");
@@ -1808,7 +1871,7 @@ if(InpEMAAlignEnable)
          ObjectSetInteger(0, moreName, OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
         }
       ObjectSetInteger(0, moreName, OBJPROP_XDISTANCE, PanelX);
-      ObjectSetInteger(0, moreName, OBJPROP_YDISTANCE, PanelY + 18 + shown * 14);
+      ObjectSetInteger(0, moreName, OBJPROP_YDISTANCE, PanelY + 34 + shown * 14);
       ObjectSetString(0, moreName, OBJPROP_TEXT, StringFormat("...他 %d件", n - pageEnd));
       ObjectSetInteger(0, moreName, OBJPROP_COLOR, clrWheat);
      }
@@ -2671,6 +2734,38 @@ void DrawDetailPanel()
     lines[L] = "  底スコアは、確率ではありません。反転の形が、どれだけ揃ってるかの点数です";
     clrs[L] = clrWheat; L++;
    }
+   
+    // 30.14 STEP 2-6：解説パネルに、通貨強さ 1位〜8位、全部出す
+    if(g_strength.IsReady())
+      {
+      lines[L] = StringFormat("  [通貨強さ H1] 1位 %s %.0f / 2位 %s %.0f / 3位 %s %.0f / 4位 %s %.0f",
+                              g_strength.GetCurrency(0), g_strength.GetScoreByRank(0),
+                              g_strength.GetCurrency(1), g_strength.GetScoreByRank(1),
+                              g_strength.GetCurrency(2), g_strength.GetScoreByRank(2),
+                              g_strength.GetCurrency(3), g_strength.GetScoreByRank(3));
+      clrs[L] = clrWheat; L++;
+
+      lines[L] = StringFormat("  [通貨強さ H1] 5位 %s %.0f / 6位 %s %.0f / 7位 %s %.0f / 8位 %s %.0f",
+                              g_strength.GetCurrency(4), g_strength.GetScoreByRank(4),
+                              g_strength.GetCurrency(5), g_strength.GetScoreByRank(5),
+                              g_strength.GetCurrency(6), g_strength.GetScoreByRank(6),
+                              g_strength.GetCurrency(7), g_strength.GetScoreByRank(7));
+      clrs[L] = clrWheat; L++;
+      }
+   
+    // 30.14 STEP 2-7：今のペアの、通貨強さの、差を出す
+    if(g_strength.IsReady() && StringLen(_Symbol) == 6)
+      {
+      string base7 = StringSubstr(_Symbol, 0, 3);
+      string quote7 = StringSubstr(_Symbol, 3, 3);
+      double scoreBase7 = g_strength.GetScoreByCurrency(base7);
+      double scoreQuote7 = g_strength.GetScoreByCurrency(quote7);
+      double diff7 = scoreBase7 - scoreQuote7;
+      lines[L] = StringFormat("  [通貨強さ 差] %s %.0f - %s %.0f = %+.0f / 差が大きいほど、一方向に動きやすい",
+                              base7, scoreBase7, quote7, scoreQuote7, diff7);
+      clrs[L] = (MathAbs(diff7) >= 40 ? clrAqua : clrWheat); L++;
+      }
+   
    // 凡例：一覧の短い表記の意味
    lines[L] = "  [凡例] (浅戻り)=EMAまでの戻りが浅い / (深押し)=EMAまでの押しが深い。ゾーンの位置です";
    clrs[L] = clrWheat; L++;
