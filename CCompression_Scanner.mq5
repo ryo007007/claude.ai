@@ -1445,9 +1445,9 @@ if(InpEMAAlignEnable)
    int    candIdx[];
    double candKey[];
    int    candKind[];
-   ArrayResize(candIdx, g_scanTotal);
-   ArrayResize(candKey, g_scanTotal);
-   ArrayResize(candKind, g_scanTotal);
+   ArrayResize(candIdx, g_scanTotal * 3);
+   ArrayResize(candKey, g_scanTotal * 3);
+   ArrayResize(candKind, g_scanTotal * 3);
    int n = 0;
    int nSpike = 0;
    int nWolfe = 0;
@@ -1471,6 +1471,7 @@ if(InpEMAAlignEnable)
       if(UseSpikeOverride && g_suppressed[i]) continue;
 
       CCOMP_STATE dispState = DisplayStateForRow(i);
+
       if(!ShouldDisplay(dispState))
         {
          if(WLF_Enable && WLF_ListRows && WLF_IsConfirmed(g_wlf[i]))
@@ -1484,9 +1485,17 @@ if(InpEMAAlignEnable)
             n++;
             nWolfe++;
            }
+         // ハーモニック：ウォルフと、同じで、一覧に、出す
+         if(HARM_Enable && g_harm[i].ready && g_harm[i].found)
+           {
+            candIdx[n]  = i;
+            candKind[n] = 3;
+            candKey[n]  = 3.0;
+            n++;
+            nHarm++;
+           }
          continue;
         }
-
       if(!PassFilter(0, dispState)) continue;
 
       // H4フィルター A1：圧縮・発射だけ、切る。急変・ウォルフは、そのまま      
@@ -1611,6 +1620,11 @@ if(InpEMAAlignEnable)
          line = StringFormat("%-9s %-4s %-6s", inst.symbol, tfName, "ウォルフ");
          rowClr = (g_wlf[idx].dir > 0) ? WLF_ColorBuy : WLF_ColorSell;
         }
+      else if(kind == 3)
+        {
+         line = StringFormat("%-9s %-4s %-6s %s", inst.symbol, tfName, "ハーモニック", g_harm[idx].patternName);
+         rowClr = (g_harm[idx].direction > 0) ? clrDodgerBlue : (g_harm[idx].direction < 0 ? clrHotPink : clrWhite);
+        }        
       else
         {
          CCOMP_STATE dispState = DisplayStateForRow(idx);
@@ -1914,22 +1928,6 @@ void OnTimer()
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
   {
    if(id != CHARTEVENT_OBJECT_CLICK) return;
-
-   if(sparam == "CCOMP_Harm_BtnMode")
-     {
-      switch(g_harmDrawMode)
-        {
-         case HARM_DRAW_FULL:        g_harmDrawMode = HARM_DRAW_SHAPE_ONLY;  break;
-         case HARM_DRAW_SHAPE_ONLY:  g_harmDrawMode = HARM_DRAW_TEXT_ONLY;   break;
-         case HARM_DRAW_TEXT_ONLY:   g_harmDrawMode = HARM_DRAW_FAINT_SHAPE; break;
-         case HARM_DRAW_FAINT_SHAPE: g_harmDrawMode = HARM_DRAW_FULL;        break;
-        }
-      GlobalVariableSet("CCOMP_UI_HARMDRAW", (double)g_harmDrawMode);
-      DrawHarmonicChart();
-      ChartRedraw(0);
-      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
-      return;
-     }
 
    if(sparam == "CCOMP_Wick_BtnClear")
      {
@@ -2648,9 +2646,11 @@ void DrawUiButton(const string name, const int x, const string text, const color
 
 void DrawStatsPanel()
   {
+   // 前の、ハーモニックの、ボタンが、残ってたら、消す
+   ObjectDelete(0, "CCOMP_Harm_BtnMode");
    // ページボタン
-   DrawUiButton("CCOMP_Scan_BtnPrev", StatsX + 660, "◀ 前へ", C'40,70,110');
-   DrawUiButton("CCOMP_Scan_BtnNext", StatsX + 792, "次へ ▶", C'40,70,110');
+   DrawUiButton("CCOMP_Scan_BtnPrev", StatsX + 528, "◀ 前へ", C'40,70,110');
+   DrawUiButton("CCOMP_Scan_BtnNext", StatsX + 660, "次へ ▶", C'40,70,110');
 
    DrawUiButton("CCOMP_Scan_BtnFilter", StatsX,
                 FilterModeText(),
@@ -2662,20 +2662,6 @@ void DrawStatsPanel()
                 g_logOn ? "ログ記録: ON" : "ログ記録: OFF",
                 g_logOn ? C'40,90,40' : C'110,40,40');
    DrawUiButton("CCOMP_Scan_BtnReport", StatsX + 396, "レポート出力", C'40,70,110');
-   if(HARM_Enable)
-     {
-      string harmBtnText;
-      color  harmBtnClr;
-      switch(g_harmDrawMode)
-        {
-         case HARM_DRAW_FULL:        harmBtnText = "ハーモニック: 全表示";     harmBtnClr = C'40,90,40';  break;
-         case HARM_DRAW_SHAPE_ONLY:  harmBtnText = "ハーモニック: 図形のみ";   harmBtnClr = C'40,70,110'; break;
-         case HARM_DRAW_TEXT_ONLY:   harmBtnText = "ハーモニック: 文字のみ";   harmBtnClr = C'110,70,40'; break;
-         case HARM_DRAW_FAINT_SHAPE: harmBtnText = "ハーモニック: 図形薄+文字"; harmBtnClr = C'90,40,90';  break;
-         default:                    harmBtnText = "ハーモニック: ?";           harmBtnClr = C'70,70,70';  break;
-        }
-      DrawUiButton("CCOMP_Harm_BtnMode", StatsX + 528, harmBtnText, harmBtnClr);
-     }
 
    if(!g_statsOn)
      {
