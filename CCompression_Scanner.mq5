@@ -1231,7 +1231,9 @@ if(InpEMAAlignEnable)
      {
       string sym3 = g_symbols[si3];
       if(StringLen(sym3) != 6) continue; // GOLD / BTC / US30 / Nasdaq は、飛ばす
-      SymbolSelect(sym3, true); // 30.14 修正：Market Watchに入れて、価格を取れるようにする
+      // SymbolSelectのスキップ：もう MarketWatch に、あるなら、呼ばない
+      if(!SymbolInfoInteger(sym3, SYMBOL_SELECT))
+      SymbolSelect(sym3, true);
       string base3 = StringSubstr(sym3, 0, 3);
       string quote3 = StringSubstr(sym3, 3, 3);
       double price3 = iClose(sym3, PERIOD_H1, 1);
@@ -2411,6 +2413,48 @@ int BottomScoreCalc(const int idx, string &reason)
       reason += "ST反転 ";
      }
 
+   // D：H4の、位置を、足す
+   // 強いレンジ = H4 200EMA付近で、横ばい = 反転の形が、生きやすい
+   // トレンド = +0。形の点数を、引かない
+   {
+    int siH4 = idx / g_tfCount;
+    if(siH4 >= 0 && siH4 < ArraySize(g_h4RangeState))
+      {
+       int h4State = g_h4RangeState[siH4];
+       if(h4State == 2)
+         {
+          score += 15;
+          reason += "H4強レンジ ";
+         }
+       else if(h4State == 1)
+         {
+          score += 10;
+          reason += "H4レンジ注意 ";
+         }
+      }
+   }
+   // D-2：通貨強さの、差を、足す
+   // 差が、小さい = 横ばいっぽい = 反転の形が、生きやすい
+   // 差が、大きい = +0。形の点数を、引かない
+   {
+    string symB = g_scan[idx].symbol;
+    if(StringLen(symB) == 6 && g_strength.IsReady())
+      {
+       string baseB = StringSubstr(symB, 0, 3);
+       string quoteB = StringSubstr(symB, 3, 3);
+       double diffB = MathAbs(g_strength.GetScoreByCurrency(baseB) - g_strength.GetScoreByCurrency(quoteB));
+       if(diffB <= 15.0)
+         {
+          score += 10;
+          reason += "強さ差小 ";
+         }
+       else if(diffB <= 30.0)
+         {
+          score += 5;
+          reason += "強さ差中 ";
+         }
+      }
+   }   
    if(score > 100) score = 100;
    if(StringLen(reason) == 0) reason = "反転の形なし";
    return score;
