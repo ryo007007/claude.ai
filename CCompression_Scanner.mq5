@@ -710,6 +710,27 @@ int H4RangeUpdate(const int si)
    g_h4RangeState[si] = H4RangeJudge(slopeNorm, distNorm);
    return g_h4RangeState[si];
   }
+// STEP 1-1：今の時間帯を、日本時間で、返す
+// サーバー時間と、ズレないように、TimeGMT + 9時間で、統一する
+string JSTSessionText()
+  {
+   datetime jst = TimeGMT() + (datetime)(9 * 3600);
+   MqlDateTime dt;
+   TimeToStruct(jst, dt);
+   int h = dt.hour;
+
+   // 東京 9:00〜15:00
+   if(h >= 9 && h < 15)
+      return "東京時間です。レンジが多く、発射しても戻りやすいです";
+   // ロンドン 16:00〜21:00
+   if(h >= 16 && h < 21)
+      return "ロンドン時間です。動き出すことが多く、東京のレンジを抜けやすいです";
+   // ニューヨーク 22:00〜翌3:00
+   if(h >= 22 || h < 3)
+      return "ニューヨーク時間です。伸びるか、だましになるか、どっちかです";
+   // それ以外：深夜〜早朝、東京開始前
+   return "時間外です。動かないことが多く、様子見です";
+  }  
 string FilterModeText()
   {
    if(g_filterMode == 1) return "表示: 発射のみ";
@@ -1992,10 +2013,39 @@ if(InpEMAAlignEnable)
            }
         }
      }
+     // STEP 1-2 修正：強い・弱いタグを、一番、前に、持ってくる
+     // 後ろだと、行が長すぎて、画面の外に、行っちゃうから
+     {
+      string symS = inst.symbol;
+      if(StringLen(symS) == 6 && g_strength.IsReady())
+        {
+         string baseS = StringSubstr(symS, 0, 3);
+         string quoteS = StringSubstr(symS, 3, 3);
+         int baseRank = -1;
+         int quoteRank = -1;
+         for(int rk = 0; rk < 8; rk++)
+           {
+            string cur = g_strength.GetCurrency(rk);
+            if(cur == baseS) baseRank = rk;
+            if(cur == quoteS) quoteRank = rk;
+           }
+         string strTag = "";
+         if(baseRank >= 0 && baseRank <= 1 && quoteRank >= 6 && quoteRank <= 7)
+            strTag = "[強↑] ";
+         else if(baseRank >= 6 && baseRank <= 7 && quoteRank >= 0 && quoteRank <= 1)
+            strTag = "[弱↓] ";
+         if(StringLen(strTag) > 0)
+           {
+            line = strTag + line;
+            // キャッシュを、消す：前の文字と、同じだと、思われて、書き換えられないのを、防ぐ
+            g_lastRowText[r] = "";
+            g_lastRowColor[r] = clrNONE;
+           }
+        }
+     }
      // AI予測を追加
      string feat = StringFormat("score=%d;delta=%d", inst.score, inst.delta);
      AI_UpdateRow(idx, kind, line, rowClr, feat);
-
      DrawRow(r, line, rowClr);
 
      g_rowSymbol[r] = inst.symbol;
@@ -3101,6 +3151,11 @@ void DrawDetailPanel()
            clrs[L] = rangeClr; L++;
         }
     }
+   // STEP 1-1：今の時間帯を、1行だけ、出す
+   {
+    lines[L] = "  [時間帯] " + JSTSessionText();
+    clrs[L] = clrWheat; L++;
+   }    
    // 凡例：一覧の短い表記の意味
    lines[L] = "  [凡例] (浅戻り)=EMAまでの戻りが浅い / (深押し)=EMAまでの押しが深い。ゾーンの位置です";
    clrs[L] = clrWheat; L++;
