@@ -104,6 +104,12 @@ input group "=== H4 200EMA 方向フィルター (A1) ==="
 input bool   InpH4EMA_DirectionFilter = false; // true=上は買いのみ / 下は売りのみ。false=今まで通り
 input double InpH4EMA_FilterBandATR   = 0.2;   // 幅 = H4 ATR × この数字。0.1=狭い / 0.2=普通 / 0.3=広い
 
+input group "=== H4 レンジ判定 (A-3) ==="
+input double InpH4Range_SlopeStrong = 0.3; // 強いレンジ：傾きが、これ以下
+input double InpH4Range_DistStrong  = 0.5; // 強いレンジ：距離が、これ以下
+input double InpH4Range_SlopeWarn   = 0.6; // レンジ注意：傾きが、これ以下
+input double InpH4Range_DistWarn    = 1.0; // レンジ注意：距離が、これ以下
+
 input group "=== 急変検知との連携 ==="
 input bool UseSpikeOverride  = true;  // 急変を検知したら圧縮表示を解除して「急変」として示する
 input int  SpikeHoldBars     = 3;     // 急変表示を保持する本数(その時間足の本数)
@@ -186,9 +192,15 @@ HARM_DRAW_MODE  g_harmDrawMode = HARM_DRAW_FULL; // ハーモニック 描画モ
 EMA_ALIGN_Result g_emaAlign[];                   // symbolごのEMAアライメント結果
 int g_h4FilterState[]; // H4フィルターの状態。1=買いのみ / -1=売りのみ / 0=なし(全部消す)
 int g_h4EMAHandle = INVALID_HANDLE; // EMA OFFでも、H4 200EMAだけ、見るため
+int g_h4ATRHandle = INVALID_HANDLE; // A-3：EMA OFFでも、H4 ATRだけ、見るため
+int    g_h4RangeState[];     // A-3：2=強いレンジ / 1=レンジ注意 / 0=トレンド
+double g_h4RangeSlopeNorm[]; // A-3：傾き ÷ H4 ATR
+double g_h4RangeDistNorm[];  // A-3：距離 ÷ H4 ATR
+int    g_h4RangeDir[];       // A-3：トレンドの、向き。1=上昇 / -1=下降 / 0=横ばい
 double g_h4EMA_Prev = 0.0; // 10本前の、200EMA
 CCurrencyStrength g_strength; // 30.14 B案 H1 200EMA順位
 int g_h1EMAHandles[]; // 30.14 修正：H1 200EMAのハンドルを使い回す
+int g_h1ATRHandles[]; // A-1：H1 ATR14のハンドルを使い回す
 // AI用グローバル変数は AI_Integration_Patch.mqh 側で宣言する
 // ここで宣言すると二重定義エラーになるので、ここでは宣言しない
 #include "MarketEngines/ExitZoneEngine.mqh"
@@ -633,6 +645,71 @@ int H4FilterUpdate(const int si)
    return cur2;
   }
 
+// A-3：H4レンジ判定
+// 2 = 強いレンジ / 1 = レンジ注意 / 0 = トレンド
+// slopeNorm = 傾きの大きさ ÷ H4 ATR
+// distNorm  = 距離の大きさ ÷ H4 ATR
+int H4RangeJudge(const double slopeNorm, const double distNorm)
+  {
+   // 強いレンジ：傾きも、距離も、両方、小さい
+   if(slopeNorm <= InpH4Range_SlopeStrong && distNorm <= InpH4Range_DistStrong)
+      return 2;
+
+   // レンジ注意：傾きか、距離の、どちらかが、小さい
+   if(slopeNorm <= InpH4Range_SlopeWarn || distNorm <= InpH4Range_DistWarn)
+      return 1;
+
+   // それ以外は、トレンド
+   return 0;
+  }
+
+// A-3：H4レンジを、計算する
+// EMA ON = g_emaAlign を、使い回す。EMA OFF = 今のチャートだけ、別で、計算する
+int H4RangeUpdate(const int si)
+  {
+   if(si < 0 || si >= g_symbolCount) return 0;
+
+   double slopeNorm = 0.0;
+   double distNorm = 0.0;
+
+   // EMA ONのとき
+   if(InpEMAAlignEnable)
+     {
+      if(!g_emaAlign[si].ready) return g_h4RangeState[si];
+      EMA_ALIGN_Result ea = g_emaAlign[si];
+      if(ea.atrH4 <= 0.0) return g_h4RangeState[si];
+      slopeNorm = MathAbs(ea.slopeH4Val) / ea.atrH4; // A-3：向き（-1/0/1）ではなく、大きさを使う
+      distNorm = MathAbs(ea.distH4) / ea.atrH4;
+      g_h4RangeDir[si] = (ea.slopeH4Val > 0.0 ? 1 : (ea.slopeH4Val < 0.0 ? -1 : 0));
+     }
+   else
+     {
+      // EMA OFFのときは、今のチャートの通貨だけ、見る
+      if(g_symbols[si] != _Symbol) return g_h4RangeState[si];
+      if(g_h4EMAHandle == INVALID_HANDLE) return g_h4RangeState[si];
+      if(g_h4ATRHandle == INVALID_HANDLE) return g_h4RangeState[si];
+
+      double emaNowBuf[1];
+      double emaPrevBuf[1];
+      double atrBuf[1];
+      if(CopyBuffer(g_h4EMAHandle, 0, 0, 1, emaNowBuf) != 1) return g_h4RangeState[si];
+      if(CopyBuffer(g_h4EMAHandle, 0, 10, 1, emaPrevBuf) != 1) return g_h4RangeState[si];
+      if(CopyBuffer(g_h4ATRHandle, 0, 1, 1, atrBuf) != 1) return g_h4RangeState[si];
+      if(atrBuf[0] <= 0.0) return g_h4RangeState[si];
+
+      double emaNow = emaNowBuf[0];
+      double emaPrev = emaPrevBuf[0];
+      double price = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      slopeNorm = MathAbs(emaNow - emaPrev) / atrBuf[0];
+      distNorm = MathAbs(price - emaNow) / atrBuf[0];
+      g_h4RangeDir[si] = (emaNow > emaPrev ? 1 : (emaNow < emaPrev ? -1 : 0));
+     }
+
+   g_h4RangeSlopeNorm[si] = slopeNorm;
+   g_h4RangeDistNorm[si] = distNorm;
+   g_h4RangeState[si] = H4RangeJudge(slopeNorm, distNorm);
+   return g_h4RangeState[si];
+  }
 string FilterModeText()
   {
    if(g_filterMode == 1) return "表示: 発射のみ";
@@ -804,6 +881,17 @@ int OnInit()
    ArrayResize(g_lastOutcomeTime, g_scanTotal);
    ArrayResize(g_emaAlign, g_symbolCount); // symbol分だけ
    ArrayResize(g_h4FilterState, g_symbolCount);
+   ArrayResize(g_h4RangeState, g_symbolCount);
+   ArrayResize(g_h4RangeSlopeNorm, g_symbolCount);
+   ArrayResize(g_h4RangeDistNorm, g_symbolCount);
+   ArrayResize(g_h4RangeDir, g_symbolCount);
+   for(int siR = 0; siR < g_symbolCount; siR++)
+     {
+      g_h4RangeState[siR] = 0;
+      g_h4RangeSlopeNorm[siR] = 0.0;
+      g_h4RangeDistNorm[siR] = 0.0;
+      g_h4RangeDir[siR] = 0;
+     }
    for(int si0b = 0; si0b < g_symbolCount; si0b++)
       g_h4FilterState[si0b] = 0;
    for(int si0 = 0; si0 < g_symbolCount; si0++)
@@ -857,15 +945,23 @@ int OnInit()
         }
    // フィルター用：今のチャートの、H4 200EMAだけ、作る
    g_h4EMAHandle = iMA(_Symbol, PERIOD_H4, 200, 0, MODE_EMA, PRICE_CLOSE);
+   g_h4ATRHandle = iATR(_Symbol, PERIOD_H4, 14);
    g_h4EMA_Prev = 0.0;
    g_strength.InitCurrencies(); // 30.14 STEP 2-2：通貨一覧を作る
    ArrayResize(g_h1EMAHandles, g_symbolCount);
+   ArrayResize(g_h1ATRHandles, g_symbolCount);
    for(int siH = 0; siH < g_symbolCount; siH++)
      {
       if(StringLen(g_symbols[siH]) == 6)
+        {
          g_h1EMAHandles[siH] = iMA(g_symbols[siH], PERIOD_H1, 200, 0, MODE_EMA, PRICE_CLOSE);
+         g_h1ATRHandles[siH] = iATR(g_symbols[siH], PERIOD_H1, 14);
+        }
       else
+        {
          g_h1EMAHandles[siH] = INVALID_HANDLE;
+         g_h1ATRHandles[siH] = INVALID_HANDLE;
+        }
      }
    REL_Init(g_symbols, g_symbolCount, g_tfList, g_tfCount);
 
@@ -972,12 +1068,18 @@ void OnDeinit(const int reason)
       IndicatorRelease(g_h4EMAHandle);
       g_h4EMAHandle = INVALID_HANDLE;
      }
-  
+     if(g_h4ATRHandle != INVALID_HANDLE)
+     {
+      IndicatorRelease(g_h4ATRHandle);
+      g_h4ATRHandle = INVALID_HANDLE;
+     }
    EventKillTimer();
    for(int i = 0; i < g_scanTotal; i++)
       CCOMP_ReleaseInstance(g_scan[i]);
    for(int siHR = 0; siHR < ArraySize(g_h1EMAHandles); siHR++)
       if(g_h1EMAHandles[siHR] != INVALID_HANDLE) IndicatorRelease(g_h1EMAHandles[siHR]); 
+   for(int siHR = 0; siHR < ArraySize(g_h1ATRHandles); siHR++)
+      if(g_h1ATRHandles[siHR] != INVALID_HANDLE) IndicatorRelease(g_h1ATRHandles[siHR]);
    EMA_AlignRelease();
    ObjectsDeleteAll(0, "CCOMP_Scan_");
    ObjectsDeleteAll(0, "CCOMP_Wick_");
@@ -1008,7 +1110,7 @@ void DrawRow(const int r, const string text, const color clr)
      {
       ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
       ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
-      ObjectSetString(0, name, OBJPROP_FONT, "Consolas");
+      ObjectSetString(0, name, OBJPROP_FONT, "MS Gothic");
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, true);
       ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
       ObjectSetInteger(0, name, OBJPROP_BACK, false);
@@ -1118,9 +1220,13 @@ if(InpEMAAlignEnable)
    // H4フィルターの状態を、更新する
    for(int si2 = 0; si2 < g_symbolCount; si2++)
       H4FilterUpdate(si2);
+   // A-3：H4レンジの状態を、更新する
+   for(int siR2 = 0; siR2 < g_symbolCount; siR2++)
+      H4RangeUpdate(siR2);  
      
     // 30.14 STEP 2-3：H1 200EMA順位を、作る
-   g_strength.Reset();
+   datetime h1BarTime = iTime(_Symbol, PERIOD_H1, 1);
+   g_strength.Reset(h1BarTime);
    for(int si3 = 0; si3 < g_symbolCount; si3++)
      {
       string sym3 = g_symbols[si3];
@@ -1135,7 +1241,12 @@ if(InpEMAAlignEnable)
       if(BarsCalculated(h3) < 201) continue; // まだ計算中なら、待つ
       double emaBuf3[1];
       if(CopyBuffer(h3, 0, 1, 1, emaBuf3) != 1) continue;
-      g_strength.AddPairResult(base3, quote3, price3, emaBuf3[0]);
+      double atrBuf3[1];
+      double atr3 = 0.0;
+      int hATR3 = g_h1ATRHandles[si3];
+      if(hATR3 != INVALID_HANDLE && CopyBuffer(hATR3, 0, 1, 1, atrBuf3) == 1)
+         atr3 = atrBuf3[0];
+      g_strength.AddPairResult(base3, quote3, price3, emaBuf3[0], atr3);
      }
      g_strength.Finalize();   
      
@@ -1652,10 +1763,31 @@ if(InpEMAAlignEnable)
         }
       string stxt = "通貨強さ：計算中...";
       if(g_strength.IsReady())
+        {
          stxt = StringFormat("通貨強さ H1 200EMA：1位 %s %.0f / 2位 %s %.0f / 8位 %s %.0f",
                              g_strength.GetCurrency(0), g_strength.GetScoreByRank(0),
                              g_strength.GetCurrency(1), g_strength.GetScoreByRank(1),
                              g_strength.GetCurrency(7), g_strength.GetScoreByRank(7));
+
+         // 一番差が大きいペア：1位 - 8位
+         string strongC = g_strength.GetCurrency(0);
+         string weakC = g_strength.GetCurrency(7);
+         double maxDiff = g_strength.GetScoreByRank(0) - g_strength.GetScoreByRank(7);
+
+         // 1位+8位 / 8位+1位 の、どっちが、監視リストに、あるか、探す
+         string pair1 = strongC + weakC;
+         string pair2 = weakC + strongC;
+         string maxPair = "";
+         int maxDir = 0;
+         for(int s = 0; s < g_symbolCount; s++)
+           {
+            if(g_symbols[s] == pair1) { maxPair = pair1; maxDir = 1; break; }
+            if(g_symbols[s] == pair2) { maxPair = pair2; maxDir = -1; break; }
+           }
+
+         if(StringLen(maxPair) == 6)
+            stxt += StringFormat(" / 最大差 %s %s %+.0f", maxPair, (maxDir > 0 ? "↑" : "↓"), maxDiff);
+        }                           
       ObjectSetInteger(0, sname, OBJPROP_XDISTANCE, PanelX);
       ObjectSetInteger(0, sname, OBJPROP_YDISTANCE, PanelY + 16);
       ObjectSetString(0, sname, OBJPROP_TEXT, stxt);
@@ -1835,6 +1967,29 @@ if(InpEMAAlignEnable)
       if(bottomScore >= 50)
       line += StringFormat(" 底%d", bottomScore);
      }
+     // A-3：一覧の行に、H4レンジを、短く、足す
+     {
+      int siRangeL = idx / g_tfCount;
+      if(siRangeL >= 0 && siRangeL < g_symbolCount)
+        {
+         int rangeStateL = g_h4RangeState[siRangeL];
+         int rangeDirL = g_h4RangeDir[siRangeL];
+         if(rangeStateL == 2)
+            line += " [H4強レンジ]";
+         else if(rangeStateL == 1)
+            line += " [H4レンジ注意]";
+         else
+           {
+            // トレンドのときだけ、向きを、矢印で、出す
+            if(rangeDirL > 0)
+               line += " [H4トレンド▲]";
+            else if(rangeDirL < 0)
+               line += " [H4トレンド▼]";
+            else
+               line += " [H4トレンド■]";
+           }
+        }
+     }
      // AI予測を追加
      string feat = StringFormat("score=%d;delta=%d", inst.score, inst.delta);
      AI_UpdateRow(idx, kind, line, rowClr, feat);
@@ -1947,6 +2102,25 @@ if(InpEMAAlignEnable)
            {
             double entryPrice = (exitDir > 0) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK)
                                               : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+            // C2：TP / SL に、スプレッドを、足す
+            // 買い：SLは下に、TPは上に、スプレッド分、遠くする
+            // 売り：SLは上に、TPは下に、スプレッド分、遠くする
+            double spreadPrice = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+            if(spreadPrice > 0.0)
+              {
+               if(exitDir > 0)
+                 {
+                  g_exit.sl  -= spreadPrice;
+                  if(g_exit.tp1 > 0.0) g_exit.tp1 += spreadPrice;
+                  if(g_exit.tp2 > 0.0) g_exit.tp2 += spreadPrice;
+                 }
+               else if(exitDir < 0)
+                 {
+                  g_exit.sl  += spreadPrice;
+                  if(g_exit.tp1 > 0.0) g_exit.tp1 -= spreadPrice;
+                  if(g_exit.tp2 > 0.0) g_exit.tp2 -= spreadPrice;
+                 }
+              }
             double slPrice = g_exit.sl;
 
             // ★ TP1 ではなく、TP2（一番遠いターゲット）で RR を測る
@@ -2174,7 +2348,7 @@ void SetDetailLine(const int j, const int total, const string text, const color 
      {
       ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
       ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
-      ObjectSetString(0, name, OBJPROP_FONT, "Consolas");
+      ObjectSetString(0, name, OBJPROP_FONT, "MS Gothic");
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, name, OBJPROP_BACK, false);
      }
@@ -2278,9 +2452,50 @@ void DrawDetailPanel()
       CCOMP_Instance inst = g_scan[idx];
       color base = clrWhite;
 
-      lines[L] = StringFormat("【解説】%s %s   状態: %s   Score %d/8",
-                              inst.symbol, tfName, CCOMP_StateText(inst.state), inst.score);
-      clrs[L]  = CCOMP_StateColor(inst.state); L++;
+      // 冒頭1行目：H4タグを先頭に付けて、1行全体をタグの色にする
+      // 一覧と同じ g_h4RangeState / g_h4RangeDir を使うので、判定はズレない
+      {
+         int siRangeTop = (idx >= 0 ? idx / g_tfCount : -1);
+         string h4TagTop = "";
+         color  h4ClrTop = clrWhite;
+         if(siRangeTop >= 0 && siRangeTop < g_symbolCount)
+           {
+            int rangeStateTop = g_h4RangeState[siRangeTop];
+            int rangeDirTop = g_h4RangeDir[siRangeTop];
+            if(rangeStateTop == 2)
+              {
+               h4TagTop = "[H4強レンジ] ";
+               h4ClrTop = clrYellow;
+              }
+            else if(rangeStateTop == 1)
+              {
+               h4TagTop = "[H4レンジ注意] ";
+               h4ClrTop = clrWheat;
+              }
+            else
+              {
+               if(rangeDirTop > 0)
+                 {
+                  h4TagTop = "[H4トレンド▲] ";
+                  h4ClrTop = clrDodgerBlue;
+                 }
+               else if(rangeDirTop < 0)
+                 {
+                  h4TagTop = "[H4トレンド▼] ";
+                  h4ClrTop = clrRed;
+                 }
+               else
+                 {
+                  h4TagTop = "[H4トレンド■] ";
+                  h4ClrTop = clrWhite;
+                 }
+              }
+           }
+
+         lines[L] = h4TagTop + StringFormat("【解説】%s %s   状態: %s   Score %d/8",
+                                 inst.symbol, tfName, CCOMP_StateText(inst.state), inst.score);
+         clrs[L]  = h4ClrTop; L++;
+      }
 
       lines[L] = "  " + GetStateExplanation(inst.state);
       clrs[L]  = base; L++;
@@ -2761,11 +2976,87 @@ void DrawDetailPanel()
       double scoreBase7 = g_strength.GetScoreByCurrency(base7);
       double scoreQuote7 = g_strength.GetScoreByCurrency(quote7);
       double diff7 = scoreBase7 - scoreQuote7;
-      lines[L] = StringFormat("  [通貨強さ 差] %s %.0f - %s %.0f = %+.0f / 差が大きいほど、一方向に動きやすい",
-                              base7, scoreBase7, quote7, scoreQuote7, diff7);
-      clrs[L] = (MathAbs(diff7) >= 40 ? clrAqua : clrWheat); L++;
+      double change7 = g_strength.GetDiffChange(base7, quote7);
+      string changeTxt7 = "→横ばい";
+      if(change7 >= 5.0) changeTxt7 = "↑拡大";
+      else if(change7 <= -5.0) changeTxt7 = "↓縮小";
+      lines[L] = StringFormat("  [通貨強さ 差] %s %.0f - %s %.0f = %+.0f %s (%+.0f) / 差が大きいほど、一方向に動きやすい",
+                              base7, scoreBase7, quote7, scoreQuote7, diff7, changeTxt7, change7);
+      clrs[L] = clrWheat; L++;
       }
-   
+   // 一番差が大きいペア：1位 - 8位
+   if(g_strength.IsReady())
+     {
+      string strongC = g_strength.GetCurrency(0);
+      string weakC = g_strength.GetCurrency(7);
+      double maxDiff = g_strength.GetScoreByRank(0) - g_strength.GetScoreByRank(7);
+
+      string pair1 = strongC + weakC;
+      string pair2 = weakC + strongC;
+      string maxPair = "";
+      int maxDir = 0;
+      for(int s = 0; s < g_symbolCount; s++)
+        {
+         if(g_symbols[s] == pair1) { maxPair = pair1; maxDir = 1; break; }
+         if(g_symbols[s] == pair2) { maxPair = pair2; maxDir = -1; break; }
+        }
+
+      if(StringLen(maxPair) == 6)
+        {
+         lines[L] = StringFormat("  [通貨強さ 最大差] %s %s %+.0f / 1位 %s %.0f - 8位 %s %.0f",
+                                 maxPair, (maxDir > 0 ? "↑" : "↓"), maxDiff,
+                                 strongC, g_strength.GetScoreByRank(0),
+                                 weakC, g_strength.GetScoreByRank(7));
+         clrs[L] = (MathAbs(maxDiff) >= 40 ? clrAqua : clrWheat); L++;
+        }
+     }
+   // A-3 STEP 4：H4レンジを、解説パネルに、1行だけ、出るようにする
+   {
+      int siRange = (idx >= 0 ? idx / g_tfCount : -1);
+      if(siRange >= 0 && siRange < g_symbolCount)
+        {
+         int rangeState = g_h4RangeState[siRange];
+         double slopeN = g_h4RangeSlopeNorm[siRange];
+         double distN = g_h4RangeDistNorm[siRange];
+
+         string rangeTxt = "";
+         color rangeClr = clrWhite;
+         if(rangeState == 2)
+           {
+            rangeTxt = "[H4強レンジ]";
+            rangeClr = clrYellow;
+           }
+         else if(rangeState == 1)
+           {
+            rangeTxt = "[H4レンジ注意]";
+            rangeClr = clrWheat;
+           }
+
+           else
+           {
+            // トレンドのときは、冒頭と同じ ▲▼■ にする
+            if(g_h4RangeDir[siRange] > 0)
+              {
+               rangeTxt = "[H4トレンド▲]";
+               rangeClr = clrDodgerBlue; // 上昇 = 青
+              }
+            else if(g_h4RangeDir[siRange] < 0)
+              {
+               rangeTxt = "[H4トレンド▼]";
+               rangeClr = clrRed;        // 下降 = 赤
+              }
+            else
+              {
+               rangeTxt = "[H4トレンド■]";
+               rangeClr = clrWhite;      // 横ばい = 白
+              }
+           } 
+         
+           lines[L] = StringFormat("  %s (傾き %.2f / 距離 %.2f) / H4 200EMA付近で、横ばいかどうか、の目安です",
+                        rangeTxt, slopeN, distN);
+           clrs[L] = rangeClr; L++;
+        }
+    }
    // 凡例：一覧の短い表記の意味
    lines[L] = "  [凡例] (浅戻り)=EMAまでの戻りが浅い / (深押し)=EMAまでの押しが深い。ゾーンの位置です";
    clrs[L] = clrWheat; L++;
@@ -2866,7 +3157,7 @@ void DrawStatsPanel()
         {
          ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
          ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
-         ObjectSetString(0, name, OBJPROP_FONT, "Consolas");
+         ObjectSetString(0, name, OBJPROP_FONT, "MS Gothic");
          ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
          ObjectSetInteger(0, name, OBJPROP_BACK, false);
          ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);

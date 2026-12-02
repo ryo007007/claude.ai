@@ -22,6 +22,7 @@ struct EMA_ALIGN_Result
    double emaD1;
    double price;
    int    slopeH4;
+   double slopeH4Val; // A-3：H4 200EMAの、傾きの、大きさ（価格の差）。向きだけの slopeH4 とは、別
    int    slopeH4Med;
    int    slopeH4Long;
    int    slopeH1;
@@ -456,6 +457,7 @@ bool EMA_AlignCompute(const string symbol, const int emaPeriod,
    double epsD1  = d1Now * 0.0001;
 
    r.slopeH4     = useH4 ? EMA_SlopeDir(h4Now, h4Short, epsH4) : 0;
+   r.slopeH4Val  = useH4 ? (h4Now - h4Short) : 0.0; // A-3：傾きの、大きさ
    r.slopeH4Med  = useH4 ? EMA_SlopeDir(h4Now, h4Med, epsH4) : 0;
    r.slopeH4Long = useH4 ? EMA_SlopeDir(h4Now, h4Long, epsH4) : 0;
    r.slopeH1     = EMA_SlopeDir(h1Now, h1Short, epsH1);
