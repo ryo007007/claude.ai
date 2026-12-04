@@ -168,6 +168,7 @@ bool            g_logOn      = true;
 bool            g_statsOn    = true;
 int             g_filterMode = 0; // 0=全部 1=発射 2=急変 3=超圧 4=強圧 5=圧縮
 int             g_page = 0; // 0=1ページ目、1=2ページ目...
+bool            g_returnComp[]; // 発射→戻り圧縮か。true=発射から戻ってきた強圧・超圧
 
 // 予兆スコア計算用
 int             g_immScore[];
@@ -982,6 +983,7 @@ int OnInit()
    ArrayResize(g_baseBar, g_scanTotal);
 
    ArrayResize(g_transitionHoldRemaining, g_scanTotal);
+   ArrayResize(g_returnComp, g_scanTotal);
    ArrayResize(g_hasUpdatedSinceInit, g_scanTotal);
    ArrayResize(g_lastTransitionLogBar, g_scanTotal);
    ArrayResize(g_verification, g_scanTotal);
@@ -1032,6 +1034,7 @@ int OnInit()
       g_don[tk].dir    = 0;
       g_don[tk].pos    = 0;
       g_transitionHoldRemaining[tk] = 0;
+      g_returnComp[tk] = false;
       g_hasUpdatedSinceInit[tk]     = false;
       g_lastTransitionLogBar[tk]    = 0;
       g_verification[tk].active     = false;
@@ -1262,6 +1265,20 @@ void UpdateAndDraw()
       CCOMP_STATE oldState = g_scan[i].state;
       bool hadActiveTransition = g_verification[i].active;
       bool updated = CCOMP_UpdateInstance(g_scan[i]);
+      // clean-5：発射→戻り圧縮を、覚える
+      // 前が発射で、今が強圧・超圧なら、戻り圧縮
+      // 前が発射で、今が発射のままなら、まだ戻ってない
+      // NORMALになったら、リセット
+      if(updated)
+        {
+         if(oldState == CCOMP_TRANSITION &&
+            (g_scan[i].state == CCOMP_STRONG_COMPRESSION || g_scan[i].state == CCOMP_TIGHT_COMPRESSION))
+            g_returnComp[i] = true;
+         else if(g_scan[i].state == CCOMP_TRANSITION)
+            g_returnComp[i] = false;
+         else if(g_scan[i].state == CCOMP_NORMAL)
+            g_returnComp[i] = false;
+        }
       if(updated)
         {
          datetime closedBarTime = g_scan[i].lastBarTime;
@@ -1996,7 +2013,12 @@ if(InpEMAAlignEnable)
            }
          else
            {
-            line = StringFormat("%-9s %-4s %-6s Sc%d Δ%+d Age%d",
+            // clean-5：すっきりだけ、発射→戻り圧縮と、名前を変える
+            string stateTxt5 = CCOMP_StateShortText(dispState);
+            if(g_filterMode == 6 && g_returnComp[idx] &&
+               (dispState == CCOMP_STRONG_COMPRESSION || dispState == CCOMP_TIGHT_COMPRESSION))
+               stateTxt5 = "発射→戻り圧縮";
+            line = StringFormat("%-9s %-4s %-9s Sc%d Δ%+d Age%d",
                inst.symbol, tfName, CCOMP_StateShortText(dispState), inst.score, inst.delta, inst.age);
            }
 
@@ -2085,16 +2107,18 @@ if(InpEMAAlignEnable)
          else if(rowClr == clrWhite) rowClr = clrYellow;
         }
 
-     // リスト：もう計算済みの g_emaAlign を使い回す。行ごとに再計算しない
-     {
-      double push = 50.0, pull = 50.0;
-      int siEMA = idx / g_tfCount;
-      bool emaOk = (siEMA >= 0 && siEMA < g_symbolCount && g_emaAlign[siEMA].ready);
-      if(emaOk && EMA_PullbackPctFromAlign(g_emaAlign[siEMA], push, pull))
-         line += StringFormat("（押%.0f戻%.0f）", push, pull);
-      else
-         line += "（押し-戻し-）";
-     }
+     // clean-6：すっきりでは、押し戻しを出さない。一覧を短くするため
+     // すっきり以外は、今まで通り、出る
+     if(g_filterMode != 6)
+       {
+        double push = 50.0, pull = 50.0;
+        int siEMA = idx / g_tfCount;
+        bool emaOk = (siEMA >= 0 && siEMA < g_symbolCount && g_emaAlign[siEMA].ready);
+        if(emaOk && EMA_PullbackPctFromAlign(g_emaAlign[siEMA], push, pull))
+           line += StringFormat("（押%.0f戻%.0f）", push, pull);
+        else
+           line += "（押し-戻し-）";
+       }
 
      //--- 底スコアC：AIとは、別
      if(idx >= 0)
