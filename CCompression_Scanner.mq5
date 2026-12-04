@@ -615,6 +615,15 @@ string TransitionRankingBriefShort(const int i)
 
 bool PassFilter(const int kind, const CCOMP_STATE dispState)
   {
+   // すっきり = 急変 / 強圧 / 超圧 / 発射だけ
+   // 圧縮 / ウォルフ / ハーモニックは、通さない
+   if(g_filterMode == 6)
+     {
+      if(kind == 1) return true;
+      if(kind == 0 && (dispState == CCOMP_STRONG_COMPRESSION || dispState == CCOMP_TIGHT_COMPRESSION || dispState == CCOMP_TRANSITION))
+         return true;
+      return false;
+     }
    if(g_filterMode == 0) return true;
    if(g_filterMode == 1) return (kind == 0 && dispState == CCOMP_TRANSITION);
    if(g_filterMode == 2) return (kind == 1);
@@ -794,6 +803,7 @@ string FilterModeText()
    if(g_filterMode == 3) return "表示: 超圧のみ";
    if(g_filterMode == 4) return "表示: 強圧のみ";
    if(g_filterMode == 5) return "表示: 圧縮のみ";
+   if(g_filterMode == 6) return "表示: すっきり";
    return "表示: 全部";
   }
 
@@ -1742,7 +1752,11 @@ if(InpEMAAlignEnable)
 
       if(!ShouldDisplay(dispState))
         {
-         if(WLF_Enable && WLF_ListRows && WLF_IsConfirmed(g_wlf[i]))
+         // すっきりモードは、ここも出さない
+         if(g_filterMode == 6)
+           {
+            continue;
+           }
            {
             double wk = 4.0;
             if(TDS_Enable && g_td[i].ready && g_td[i].recent && g_td[i].recentDir == -g_wlf[i].dir) wk += 0.6;
@@ -2346,7 +2360,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 
    if(sparam == "CCOMP_Scan_BtnFilter")
      {
-      g_filterMode = (g_filterMode + 1) % 6; // 0→1→2→3→4→5→0
+      g_filterMode = (g_filterMode + 1) % 7; // 0→1→2→3→4→5→6→0
       g_page = 0; // フィルタを変えたら、1ページ目に、戻る
       GlobalVariableSet("CCOMP_UI_FILTER", (double)g_filterMode);
       UpdateAndDraw(); // 押した瞬間に一覧を再描画
