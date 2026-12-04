@@ -1752,11 +1752,11 @@ if(InpEMAAlignEnable)
 
       if(!ShouldDisplay(dispState))
         {
-         // すっきりモードは、ここも出さない
          if(g_filterMode == 6)
            {
             continue;
            }
+         if(WLF_Enable && g_wlf[i].ready && g_wlf[i].found)
            {
             double wk = 4.0;
             if(TDS_Enable && g_td[i].ready && g_td[i].recent && g_td[i].recentDir == -g_wlf[i].dir) wk += 0.6;
@@ -2048,7 +2048,8 @@ if(InpEMAAlignEnable)
          line += DON_Text(g_don[idx]);
 
       // EMA v2.0: 圧縮・強圧・超圧・発射・急変の全行にEMAサインを付ける
-      if(InpEMAAlignEnable && (kind == 0 || kind == 1))
+      // すっきりは、消す。一覧を、短くするため
+      if(g_filterMode != 6 && InpEMAAlignEnable && (kind == 0 || kind == 1))
         {
          int siEMA = idx / g_tfCount;
          if(g_emaAlign[siEMA].ready && g_emaAlign[siEMA].dir != 0)
@@ -2074,7 +2075,7 @@ if(InpEMAAlignEnable)
 
       // 連鎖表示：大きい時間足が圧縮のとき、小さい時間足も圧縮してたら強調
       int cascadeShow = CascadeCount(inst.symbol);
-      if(kind == 0 && cascadeShow >= 2)
+      if(g_filterMode != 6 && kind == 0 && cascadeShow >= 2)
         {
          string cascadeMark = " 連鎖";
          // 行の後ろに足す。色は、そのまま（行の色を変えない）
@@ -2635,6 +2636,8 @@ void DrawDetailPanel()
    string lines[80];
    color  clrs[80];
    int    L = 0;
+   
+   bool isClean = (g_filterMode == 6);
 
    ENUM_TIMEFRAMES curTF = (ENUM_TIMEFRAMES)_Period;
    string tfName = EnumToString(curTF);
@@ -2649,6 +2652,17 @@ void DrawDetailPanel()
       lines[L] = StringFormat("【解説】%s %s は監視対象外です（時間足の選択ONを確認してください）", _Symbol, tfName);
       clrs[L]  = clrWheat; L++;
      }
+        if(idx < 0)
+     {
+      for(int j = 0; j < L; j++)
+         SetDetailLine(j, L, lines[j], clrs[j]);
+
+      for(int j = L; j < g_detailLineCount; j++)
+         ObjectDelete(0, "CCOMP_Scan_Detail_" + IntegerToString(j));
+      g_detailLineCount = L;
+      return;
+     }
+     
    else if(!g_scan[idx].ready)
      {
       lines[L] = StringFormat("【解説】%s %s 計算中...", _Symbol, tfName);
@@ -2704,6 +2718,8 @@ void DrawDetailPanel()
          clrs[L]  = h4ClrTop; L++;
       }
 
+   if(!isClean)
+     {
       lines[L] = "  " + GetStateExplanation(inst.state);
       clrs[L]  = base; L++;
 
@@ -2725,6 +2741,7 @@ void DrawDetailPanel()
       lines[L] = StringFormat("  ADX    %d/2  %s  (ADX %.1f)",
                               inst.adxScore, GetADXExplanation(inst.adxScore), inst.adxValue);
       clrs[L]  = base; L++;
+      }
 
       lines[L] = StringFormat("  Delta %+d : %s", inst.delta, GetDeltaExplanation(inst.delta));
       clrs[L]  = base; L++;
@@ -2761,6 +2778,8 @@ void DrawDetailPanel()
             clrs[L] = CCOMP_StateColor(DisplayStateForRow(idx));
             L++;
            }
+      if(!isClean)
+        { 
          for(int sc = 0; sc <= 8; sc++)
            {
             double n = OutcomeStatGet(idx, 0, sc);
@@ -2771,7 +2790,13 @@ void DrawDetailPanel()
             clrs[L] = base; L++;
            }
       }
-
+     }
+   REL_Result rrD;
+   EVT_Info   evD;
+   ComputeRowImminence(idx, rrD, evD);
+   
+   if(!isClean)
+     {
       lines[L] = StringFormat("  補助: KC圧縮(BB幅がKeltner内)=%s  NR%d(直近%d本中で最小レンジ)=%s",
                               inst.kcSqueeze ? "はい" : "いいえ", CCOMP_NR_Period, CCOMP_NR_Period,
                               inst.isNR ? "はい" : "いいえ");
@@ -2831,9 +2856,7 @@ void DrawDetailPanel()
          clrs[L]  = (g_don[idx].dir > 0) ? clrDodgerBlue : (g_don[idx].dir < 0 ? clrHotPink : clrWhite); L++;
         }
 
-      REL_Result rrD;
-      EVT_Info   evD;
-      ComputeRowImminence(idx, rrD, evD);
+      // Supertrend（追加）のブロックの終わり
 
       if(REL_Enable)
         {
@@ -2847,7 +2870,7 @@ void DrawDetailPanel()
                                  StringLen(rrD.topSpike) > 0 ? rrD.topSpike : "なし",
                                  StringLen(rrD.topComp)  > 0 ? rrD.topComp  : "なし");
          clrs[L]  = base; L++;
-        }
+        
 
       // EMA v2.0: 解説パネルに詳細なアライメント情報を表示
       if(InpEMAAlignEnable)
@@ -2952,6 +2975,8 @@ void DrawDetailPanel()
           lines[L] = "  [押し戻し] 一覧の（押し-戻し-）は、まだ、計算できてません";
        clrs[L] = base; L++;
       }
+      }
+      }
 
       string evNext = (evD.minToNext >= 0)
          ? StringFormat("%s %s(重要度%d) %d分後", evD.nextCur, evD.nextName, evD.nextImp, evD.minToNext)
@@ -2968,7 +2993,9 @@ void DrawDetailPanel()
             : "  次の市場開場: なし";
          clrs[L]  = base; L++;
         }
-
+    
+      if(!isClean)
+        {
       if(TDS_Enable && g_td[idx].ready)
         {
          TDS_Result td = g_td[idx];
@@ -3122,6 +3149,7 @@ void DrawDetailPanel()
             lines[L] = StringFormat("  判定：%s", judge);
             clrs[L]  = clrAqua; L++;
            }
+        }
         }
 
       if(UseSpikeOverride && TimeCurrent() < g_spikeUntil[idx])
@@ -3278,6 +3306,8 @@ void DrawDetailPanel()
     lines[L] = "  [時間帯] " + JSTSessionText();
     clrs[L] = clrWheat; L++;
    }    
+ if(!isClean)
+   {
    // 凡例：一覧の短い表記の意味
    lines[L] = "  [凡例] (浅戻り)=EMAまでの戻りが浅い / (深押し)=EMAまでの押しが深い。ゾーンの位置です";
    clrs[L] = clrWheat; L++;
@@ -3287,7 +3317,8 @@ void DrawDetailPanel()
 
    lines[L] = "  [凡例] AI 〇% / EQS 〇点 = 確率ではありません。形が、どれだけ揃ってるかの点数です";
    clrs[L] = clrWheat; L++;
-
+   }
+ 
    // 損切り・利確ゾーン (詳細パネル)
    if(g_exit.ready)
      {
@@ -3346,10 +3377,15 @@ void DrawStatsPanel()
                 g_logOn ? C'40,90,40' : C'110,40,40');
    DrawUiButton("CCOMP_Scan_BtnReport", StatsX + 396, "レポート出力", C'40,70,110');
 
-   if(!g_statsOn)
+   if(g_filterMode == 6)
      {
       ObjectsDeleteAll(0, "CCOMP_Scan_Stat_");
       g_statLineCount = 0;
+      return;
+     }
+   if(!g_statsOn)
+     {
+      ObjectsDeleteAll(0, "CCOMP_Scan_Stat_");
       return;
      }
 
@@ -3395,8 +3431,13 @@ void DrawStatsPanel()
    g_statLineCount = total;
   }
 
-void DrawWolfeChart()
-  {
+  void DrawWolfeChart()
+    {
+   if(g_filterMode == 6)
+     {
+      WLF_ClearDrawing();
+      return;
+     }
    if(!WLF_Enable || !WLF_DrawOnChart)
      {
       WLF_ClearDrawing();
@@ -3417,6 +3458,11 @@ void DrawWolfeChart()
 
 void DrawHarmonicChart()
   {
+   if(g_filterMode == 6)
+     {
+      HARM_ClearDrawing();
+      return;
+     }
    if(!HARM_Enable || !HARM_DrawOnChart)
      {
       HARM_ClearDrawing();
@@ -3439,6 +3485,12 @@ int g_wickLineCount = 0;
 
 void DrawWickPanel()
 {
+   if(g_filterMode == 6)
+     {
+      ObjectsDeleteAll(0, "CCOMP_Wick_");
+      g_wickLineCount = 0;
+      return;
+     }
    if(!UseWickDetector)
      {
       ObjectsDeleteAll(0, "CCOMP_Wick_");
