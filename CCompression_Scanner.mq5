@@ -249,6 +249,8 @@ int               g_wickHistoryCount = 0;
 bool            g_wickHL_On = true;
 datetime        g_baseBar[];
 
+string JSTSessionCode();
+int H4RangeUpdate(const int si);
 void DrawDetailPanel();
 void DrawStatsPanel();
 void DrawWickPanel();
@@ -544,6 +546,47 @@ double TransitionRankingScore(const int i)
    return liveScore * 10.0 + TransitionHistoricalQuality(i) * MathMax(0.0, InpRankingHistoryWeight);
   }
 
+// STEP 4-1：ランキングの、仮の重み
+// ログが溜まるまでの、仮置き。あとで、CSVで直す
+double TransitionRankingScore_STEP4(const int i)
+  {
+   double base = TransitionRankingScore(i);
+
+   // ロンドン = 少しだけ上 / 時間外 = 少しだけ下
+   string sess = JSTSessionCode();
+   double sessBonus = 0.0;
+   if(sess == "LONDON") sessBonus = 5.0;
+   else if(sess == "OFF") sessBonus = -5.0;
+
+   // H4強レンジ = 少しだけ上
+   // 修正：ここで H4RangeUpdate を呼ばない。UpdateAndDraw の前半で、全通貨分もう計算済み
+   // ソートのたびに呼び直すと、重くなるから、計算済みの g_h4RangeState を見るだけ
+   double h4Bonus = 0.0;
+   int si4 = i / g_tfCount;
+   int h4State4b = (si4 >= 0 && si4 < g_symbolCount) ? g_h4RangeState[si4] : 0;
+   if(h4State4b == 2) h4Bonus = 5.0;
+   else if(h4State4b == 1) h4Bonus = 2.0;
+   
+   return base + sessBonus + h4Bonus;
+  }
+// STEP 4-4：STEP4の、内訳を、出す
+// base = 今までのランキング / sess = 時間帯 / h4 = H4レンジ
+// 解説パネルで、確認するためだけ。並び替え自体は、変えない
+void TransitionRankingScore_STEP4_Detail(const int i, double &baseOut, double &sessOut, double &h4Out)
+  {
+   baseOut = TransitionRankingScore(i);
+
+   string sess = JSTSessionCode();
+   sessOut = 0.0;
+   if(sess == "LONDON") sessOut = 5.0;
+   else if(sess == "OFF") sessOut = -5.0;
+
+   h4Out = 0.0;
+   int si4 = i / g_tfCount;
+   int h4State4 = (si4 >= 0 && si4 < g_symbolCount) ? g_h4RangeState [si4]: 0;
+   if(h4State4 == 2) h4Out = 5.0;
+   else if(h4State4 == 1) h4Out = 2.0;   
+  } 
 string TransitionRankingBrief(const int i)
   {
    double total = OutcomeStatGet(i, 0);
@@ -710,6 +753,19 @@ int H4RangeUpdate(const int si)
    g_h4RangeState[si] = H4RangeJudge(slopeNorm, distNorm);
    return g_h4RangeState[si];
   }
+// STEP 3-1：ログ用の、時間帯の、短いコード
+// TOKYO / LONDON / NY / OFF の、4つだけ
+string JSTSessionCode()
+  {
+   datetime jst = TimeGMT() + (datetime)(9 * 3600);
+   MqlDateTime dt;
+   TimeToStruct(jst, dt);
+   int h = dt.hour;
+   if(h >= 9 && h < 15) return "TOKYO";
+   if(h >= 16 && h < 21) return "LONDON";
+   if(h >= 22 || h < 3) return "NY";
+   return "OFF";
+  }
 // STEP 1-1：今の時間帯を、日本時間で、返す
 // サーバー時間と、ズレないように、TimeGMT + 9時間で、統一する
 string JSTSessionText()
@@ -823,6 +879,27 @@ void JudgeAndFinishTransition(const int i)
    else if(hitDown)
       outcome = "下方ブレイク";
 
+   // STEP 3-2：発射のあとの、幅と、戻りを、ログに残す
+   // ここは、12本追い終わったときだけ、1回だけ、通る
+   if(SLG_IsOn() && e.startATR > 0.0)
+     {
+      // 発射してからの、一番広い幅 ÷ ATR
+      double widthAfter = (e.maxHigh - e.minLow) / e.startATR;
+      // 終わったときの、直近1本の幅 ÷ ATR
+      double curHigh = iHigh(g_scan[i].symbol, g_scan[i].tf, 1);
+      double curLow  = iLow(g_scan[i].symbol, g_scan[i].tf, 1);
+      double widthNow = 0.0;
+      if(curHigh > 0.0 && curLow > 0.0)
+         widthNow = (curHigh - curLow) / e.startATR;
+      // 戻ったかどうか：1 = 戻った / 0 = 戻ってない
+      int reversal = (e.reverted ? 1 : 0);
+
+      string feat2 = StringFormat("outcome=%s;width_after=%.2f;width_now=%.2f;reversal=%d;start_score=%d",
+                                  outcome, widthAfter, widthNow, reversal, e.startScore);
+      double pxNow = iClose(g_scan[i].symbol, g_scan[i].tf, 1);
+      if(pxNow > 0.0)
+         SLG_LogEvent("TRANSITION_END", g_scan[i].symbol, g_scan[i].tf, TimeCurrent(), pxNow, e.startATR, feat2);
+     }
    g_lastOutcome[i]     = outcome;
    g_lastOutcomeTime[i] = TimeCurrent();
    UpdateOutcomeStatistics(i, e.startScore, outcome);
@@ -1422,6 +1499,24 @@ if(InpEMAAlignEnable)
                                     g_scan[i].atrPctile, g_scan[i].bbPctile, g_scan[i].rangePctile,
                                     g_scan[i].adxValue, g_scan[i].kcSqueeze ? 1 : 0, g_scan[i].isNR ? 1 : 0,
                                     rrT.pct);
+        // STEP 3-1：TRANSITIONの、ログに、通貨強さの差 + H4レンジ + 時間帯を、足す
+         {
+          // 通貨強さの差：base - quote。+なら、baseが、強い
+          double csDiff = 0.0;
+          string symL = g_scan[i].symbol;
+          if(StringLen(symL) == 6 && g_strength.IsReady())
+            {
+             string baseL = StringSubstr(symL, 0, 3);
+             string quoteL = StringSubstr(symL, 3, 3);
+             csDiff = g_strength.GetScoreByCurrency(baseL) - g_strength.GetScoreByCurrency(quoteL);
+            }
+          // H4レンジ：2=強いレンジ / 1=レンジ注意 / 0=トレンド
+          int siL = i / g_tfCount;
+          int h4L = (siL >= 0 && siL < g_symbolCount) ? g_h4RangeState[siL] : -1;
+          int h4DirL = (siL >= 0 && siL < g_symbolCount) ? g_h4RangeDir[siL] : 0;
+          feat += StringFormat(";cs_diff=%.0f;h4=%d;h4dir=%d;session=%s",
+                               csDiff, h4L, h4DirL, JSTSessionCode());
+         }
          if(TDS_Enable && g_td[i].ready)
             feat += ";" + TDS_Feat(g_td[i]);
          if(ICH_Enable && g_ich[i].ready)
@@ -1699,7 +1794,7 @@ if(InpEMAAlignEnable)
          ComputeRowImminence(i, rrK, evK);
          baseKey = rrK.pct / 12.5;
         }
-      candKey[n]  = (dispState == CCOMP_TRANSITION) ? (100.0 + TransitionRankingScore(i)) : baseKey;
+     candKey[n]  = (dispState == CCOMP_TRANSITION) ? (100.0 + TransitionRankingScore_STEP4(i)) : baseKey;
       // 連鎖：同じ通貨ペアで、圧縮している時間足が多いほど、上に持ってくる
       // M30だけ圧縮 = +0、M30+M5圧縮 = +50、3つ以上圧縮 = +80
       int cascade = CascadeCount(g_scan[i].symbol);
@@ -1877,9 +1972,13 @@ if(InpEMAAlignEnable)
               }
             stateLabel = PadToDisplayWidth(stateLabel, 6);
 
-            line = StringFormat("#%02d %-8s %-4s %s Sc%d Δ%+d Age%d",
+            // STEP 4-5 修正：S4を、行の最後から、Scoreの隣に、移す
+            // 最後だと、EMA / 連鎖 / 押し戻し / 底 / H4タグで、画面の外に、押し出されるから
+            // 内訳は、解説パネルに、あるから、一覧は、合計だけで、いい
+            line = StringFormat("#%02d %-8s %-4s %s Sc%d S4=%.0f Δ%+d Age%d",
                                 transitionRank, inst.symbol, tfName, stateLabel,
-                                inst.score, inst.delta, inst.age);
+                                inst.score, TransitionRankingScore_STEP4(idx),
+                                inst.delta, inst.age);                    
            }
          else
            {
@@ -1988,8 +2087,8 @@ if(InpEMAAlignEnable)
       string bottomReason = "";
       int bottomScore = BottomScoreCalc(idx, bottomReason);
       if(bottomScore >= 50)
-      line += StringFormat(" 底%d", bottomScore);
-     }
+      line += StringFormat(" 反転%d", bottomScore);
+      }
      // A-3：一覧の行に、H4レンジを、短く、足す
      {
       int siRangeL = idx / g_tfCount;
@@ -2633,6 +2732,15 @@ void DrawDetailPanel()
                                  (tot > 0.0 ? (up + dn) / tot * 100.0 : 0.0));
          clrs[L] = base; L++;
 
+         // STEP 4-4：発射の、順番の、中身
+         if(inst.state == CCOMP_TRANSITION || DisplayStateForRow(idx) == CCOMP_TRANSITION)
+           {
+            double base4 = 0.0, sess4 = 0.0, h4_4 = 0.0;
+            TransitionRankingScore_STEP4_Detail(idx, base4, sess4, h4_4);
+            lines[L] = StringFormat("  [STEP4順位] 合計%.1f = 実績込み%.1f + 時間帯%+.0f + H4%+.0f",
+                                    base4 + sess4 + h4_4, base4, sess4, h4_4);
+            clrs[L] = clrWheat; L++;
+           }
          if(StringLen(g_lastOutcome[idx]) > 0)
            {
             lines[L] = "  [前回結果] " + g_lastOutcome[idx];
@@ -3036,11 +3144,11 @@ void DrawDetailPanel()
    {
     string bottomReason = "";
     int bottomScore = BottomScoreCalc(idx, bottomReason);
-    lines[L] = StringFormat("  [底スコア] %d/100  %s", bottomScore, bottomReason);
+    lines[L] = StringFormat("  [反転スコア] %d/100  %s", bottomScore, bottomReason);
     clrs[L] = (bottomScore >= 70 ? clrAqua : (bottomScore >= 50 ? clrYellow : clrWhite));
     L++;
 
-    lines[L] = "  底スコアは、確率ではありません。反転の形が、どれだけ揃ってるかの点数です";
+    lines[L] = "  反転スコアは、確率ではありません。反転の形が、どれだけ揃ってるかの点数です"; 
     clrs[L] = clrWheat; L++;
    }
    
