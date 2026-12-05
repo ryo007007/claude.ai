@@ -35,6 +35,7 @@
 #include "MarketEngines/AIPredictorTrainer.mqh"
 #include "MarketEngines/CExitZoneRRFilter.mqh"
 #include "MarketEngines/CurrencyStrength.mqh"
+#include "MarketEngines/PivotEngine.mqh"  // Pivotエンジン
 
 //---------------- 入力パラメタ ----------------
 input string InpSymbols = "USDJPY,EURUSD,GBPUSD,AUDUSD,NZDUSD,USDCAD,USDCHF,EURJPY,GBPJPY,AUDJPY,NZDJPY,CADJPY,CHFJPY,EURGBP,GBPCHF,EURCAD,EURCHF,AUDNZD,CADCHF,AUDCHF,GBPCAD,AUDCAD,EURAUD,GBPAUD,EURNZD,NZDCHF,GOLD,BTCUSD,US30Cash,Nasdaq";
@@ -103,6 +104,16 @@ input bool InpEMAAlignShowDivergence = true; // ダイバージェンス検出�
 input group "=== H4 200EMA 方向フィルター (A1) ==="
 input bool   InpH4EMA_DirectionFilter = false; // true=上は買いのみ / 下は売りのみ。false=今まで通り
 input double InpH4EMA_FilterBandATR   = 0.2;   // 幅 = H4 ATR × この数字。0.1=狭い / 0.2=普通 / 0.3=広い
+
+input group "=== BB / Pivot 表示 ==="
+input bool InpBB_Show200 = true;   // Aボタン：BB200 を出す
+input bool InpBB_Show20 = false;   // Aボタン：BB20 を出す
+input int  InpBB_Dev = 2;          // BBの偏差
+input bool InpPivot_Weekly = true; // Bボタン：週足Pivot を出す
+input bool InpPivot_Daily = false; // Bボタン：日足Pivot を出す
+input ENUM_TIMEFRAMES InpPivotWeekly_MaxTF = PERIOD_H4; // 週足Pivotを出す最大の時間足。H4以下だけ
+input ENUM_TIMEFRAMES InpPivotDaily_MaxTF = PERIOD_H1;  // 日足Pivotを出す最大の時間足。H1以下だけ
+
 
 input group "=== H4 レンジ判定 (A-3) ==="
 input double InpH4Range_SlopeStrong = 0.3; // 強いレンジ：傾きが、これ以下
@@ -201,6 +212,9 @@ double g_h4RangeDistNorm[];  // A-3：距離 ÷ H4 ATR
 int    g_h4RangeDir[];       // A-3：トレンドの、向き。1=上昇 / -1=下降 / 0=横ばい
 double g_h4EMA_Prev = 0.0; // 10本前の、200EMA
 CCurrencyStrength g_strength; // 30.14 B案 H1 200EMA順位
+PIVOT_Result g_pivot[]; // BB/Pivot：通貨ごとのPivot計算結果
+bool g_bbOn = true;    // Aボタン：BB表示 ON/OFF
+bool g_pivotOn = true; // Bボタン：Pivot表示 ON/OFF
 int g_h1EMAHandles[]; // 30.14 修正：H1 200EMAのハンドルを使い回す
 int g_h1ATRHandles[]; // A-1：H1 ATR14のハンドルを使い回す
 // AI用グローバル変数は AI_Integration_Patch.mqh 側で宣言する
@@ -628,12 +642,12 @@ string TransitionRankingBriefShort(const int i)
 
 bool PassFilter(const int kind, const CCOMP_STATE dispState)
   {
-   // すっきり = 急変 / 強圧 / 超圧 / 発射だけ
-   // 圧縮 / ウォルフ / ハーモニックは、通さない
+   // すっきり = 急変 / 圧縮 / 強圧 / 超圧 / 発射
+   // ウォルフ / ハーモニックは、通さない
    if(g_filterMode == 6)
      {
       if(kind == 1) return true;
-      if(kind == 0 && (dispState == CCOMP_STRONG_COMPRESSION || dispState == CCOMP_TIGHT_COMPRESSION || dispState == CCOMP_TRANSITION))
+      if(kind == 0 && (dispState == CCOMP_COMPRESSION || dispState == CCOMP_STRONG_COMPRESSION || dispState == CCOMP_TIGHT_COMPRESSION || dispState == CCOMP_TRANSITION))
          return true;
       return false;
      }
@@ -932,6 +946,9 @@ void JudgeAndFinishTransition(const int i)
 
 int OnInit()
   {
+   ObjectsDeleteAll(0, "CCOMP_Scan_");
+   ObjectsDeleteAll(0, "CCOMP_Wick_");
+   ObjectsDeleteAll(0, "CCOMP_WickHL_");   
    g_symbolCount = ParseSymbols(InpSymbols, g_symbols);
 
    ENUM_TIMEFRAMES tmp[];
@@ -1003,6 +1020,9 @@ int OnInit()
    ArrayResize(g_lastOutcome, g_scanTotal);
    ArrayResize(g_lastOutcomeTime, g_scanTotal);
    ArrayResize(g_emaAlign, g_symbolCount); // symbol分だけ
+   ArrayResize(g_pivot, g_symbolCount); // BB/Pivot：通貨分だけ
+   for(int siP = 0; siP < g_symbolCount; siP++)
+      ZeroMemory(g_pivot[siP]);
    ArrayResize(g_h4FilterState, g_symbolCount);
    ArrayResize(g_h4RangeState, g_symbolCount);
    ArrayResize(g_h4RangeSlopeNorm, g_symbolCount);
@@ -1095,6 +1115,8 @@ int OnInit()
    g_statsOn = GlobalVariableCheck("CCOMP_UI_STATS") ? (GlobalVariableGet("CCOMP_UI_STATS") > 0.5) : ShowStatsPanel;
    g_wickHL_On = GlobalVariableCheck("CCOMP_UI_WICKHL") ? (GlobalVariableGet("CCOMP_UI_WICKHL") > 0.5) : true;
    g_filterMode = GlobalVariableCheck("CCOMP_UI_FILTER") ? (int)GlobalVariableGet("CCOMP_UI_FILTER") : 0;
+   g_bbOn = GlobalVariableCheck("CCOMP_UI_BB") ? (GlobalVariableGet("CCOMP_UI_BB") > 0.5) : true;
+   g_pivotOn = GlobalVariableCheck("CCOMP_UI_PIVOT") ? (GlobalVariableGet("CCOMP_UI_PIVOT") > 0.5) : true;
 
    if(GlobalVariableCheck("CCOMP_UI_HARMDRAW"))
       g_harmDrawMode = (HARM_DRAW_MODE)(int)GlobalVariableGet("CCOMP_UI_HARMDRAW");
@@ -1265,9 +1287,122 @@ void DrawRow(const int r, const string text, const color clr)
    g_lastRowColor[r] = clr;
 
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, PanelX);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, PanelY + 32 + r * 15);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, PanelY + 32 + r * 16);
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+  }
+
+// Aボタン：BBの中心線だけ引く。上下バンドは出さない
+// すっきりでも、ごちゃごちゃでも、同じ線
+void DrawBBLines()
+  {
+   // Aボタン OFFなら、線を全部消して終わり
+   if(!g_bbOn)
+     {
+      ObjectDelete(0, "CCOMP_BB_200");
+      ObjectDelete(0, "CCOMP_BB_20");
+      return;
+     }
+
+   // BB200：中心線だけ
+   if(InpBB_Show200)
+     {
+      int h200 = iMA(_Symbol, (ENUM_TIMEFRAMES)_Period, 200, 0, MODE_SMA, PRICE_CLOSE);
+      if(h200 != INVALID_HANDLE)
+        {
+         double buf[1];
+         if(CopyBuffer(h200, 0, 0, 1, buf) == 1 && buf[0] > 0.0)
+           {
+            string obj = "CCOMP_BB_200";
+            if(ObjectFind(0, obj) < 0)
+               ObjectCreate(0, obj, OBJ_HLINE, 0, 0, buf[0]);
+            ObjectSetDouble(0, obj, OBJPROP_PRICE, buf[0]);
+            ObjectSetInteger(0, obj, OBJPROP_COLOR, clrDodgerBlue);
+            ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+            ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
+            ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+            ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
+           }
+         IndicatorRelease(h200);
+        }
+     }
+   else
+      ObjectDelete(0, "CCOMP_BB_200");
+
+   // BB20：中心線だけ
+   if(InpBB_Show20)
+     {
+      int h20 = iMA(_Symbol, (ENUM_TIMEFRAMES)_Period, 20, 0, MODE_SMA, PRICE_CLOSE);
+      if(h20 != INVALID_HANDLE)
+        {
+         double buf[1];
+         if(CopyBuffer(h20, 0, 0, 1, buf) == 1 && buf[0] > 0.0)
+           {
+            string obj = "CCOMP_BB_20";
+            if(ObjectFind(0, obj) < 0)
+               ObjectCreate(0, obj, OBJ_HLINE, 0, 0, buf[0]);
+            ObjectSetDouble(0, obj, OBJPROP_PRICE, buf[0]);
+            ObjectSetInteger(0, obj, OBJPROP_COLOR, clrOrange);
+            ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+            ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
+            ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+            ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
+           }
+         IndicatorRelease(h20);
+        }
+     }
+   else
+      ObjectDelete(0, "CCOMP_BB_20");
+  }
+
+// BB/Pivot-1 修正：g_pivot のフィールド名を使わない
+// 前日足の高値・安値・終値から、その場で Pivot を計算する
+void DrawPivotLines()
+  {
+   // Bボタン OFFなら、線を全部消して終わり
+   if(!g_pivotOn)
+     {
+      ObjectsDeleteAll(0, "CCOMP_Pivot_");
+      return;
+     }
+
+   double prevHigh = iHigh(_Symbol, PERIOD_D1, 1);
+   double prevLow = iLow(_Symbol, PERIOD_D1, 1);
+   double prevClose = iClose(_Symbol, PERIOD_D1, 1);
+   if(prevHigh <= 0.0 || prevLow <= 0.0 || prevClose <= 0.0) return;
+
+   double p = (prevHigh + prevLow + prevClose) / 3.0;
+   double r1 = 2.0 * p - prevLow;
+   double s1 = 2.0 * p - prevHigh;
+   double r2 = p + (prevHigh - prevLow);
+   double s2 = p - (prevHigh - prevLow);
+
+   // P / R1 / R2 / S1 / S2 の5本だけ
+   string names[5];
+   double prices[5];
+   color  cols[5];
+   names[0] = "P";  prices[0] = p;  cols[0] = clrWhite;
+   names[1] = "R1"; prices[1] = r1; cols[1] = clrLightCoral;
+   names[2] = "R2"; prices[2] = r2; cols[2] = clrRed;
+   names[3] = "S1"; prices[3] = s1; cols[3] = clrLightGreen;
+   names[4] = "S2"; prices[4] = s2; cols[4] = clrLime;
+
+   for(int k = 0; k < 5; k++)
+     {
+      if(prices[k] <= 0.0) continue;
+      string obj = "CCOMP_Pivot_" + names[k];
+      if(ObjectFind(0, obj) < 0)
+         ObjectCreate(0, obj, OBJ_HLINE, 0, 0, prices[k]);
+      ObjectSetDouble(0, obj, OBJPROP_PRICE, prices[k]);
+      ObjectSetInteger(0, obj, OBJPROP_COLOR, cols[k]);
+      ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+      ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
+      ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+      ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
+     }
   }
 
 void UpdateAndDraw()
@@ -1381,6 +1516,9 @@ if(InpEMAAlignEnable)
    // A-3：H4レンジの状態を、更新する
    for(int siR2 = 0; siR2 < g_symbolCount; siR2++)
       H4RangeUpdate(siR2);  
+   // STEP P3：Pivotを、通貨ごとに、計算する。表示は、まだしない
+   for(int siP2 = 0; siP2 < g_symbolCount; siP2++)
+      PIVOT_Compute(g_symbols[siP2], g_pivot[siP2]); 
      
     // 30.14 STEP 2-3：H1 200EMA順位を、作る
    datetime h1BarTime = iTime(_Symbol, PERIOD_H1, 1);
@@ -1971,7 +2109,7 @@ if(InpEMAAlignEnable)
             stxt += StringFormat(" / 最大差 %s %s %+.0f", maxPair, (maxDir > 0 ? "↑" : "↓"), maxDiff);
         }                           
       ObjectSetInteger(0, sname, OBJPROP_XDISTANCE, PanelX);
-      ObjectSetInteger(0, sname, OBJPROP_YDISTANCE, PanelY + 16);
+      ObjectSetInteger(0, sname, OBJPROP_YDISTANCE, PanelY + 17);
       ObjectSetString(0, sname, OBJPROP_TEXT, stxt);
       ObjectSetInteger(0, sname, OBJPROP_COLOR, clrWheat);
   }
@@ -2039,10 +2177,15 @@ if(InpEMAAlignEnable)
             // STEP 4-5 修正：S4を、行の最後から、Scoreの隣に、移す
             // 最後だと、EMA / 連鎖 / 押し戻し / 底 / H4タグで、画面の外に、押し出されるから
             // 内訳は、解説パネルに、あるから、一覧は、合計だけで、いい
-            line = StringFormat("#%02d %-8s %-4s %s Sc%d S4=%.0f Δ%+d Age%d",
-                                transitionRank, inst.symbol, tfName, stateLabel,
-                                inst.score, TransitionRankingScore_STEP4(idx),
-                                inst.delta, inst.age);  
+            // clean-9：すっきりでは、Sc / S4 / Δ / Age を出さない
+            if(g_filterMode == 6)
+               line = StringFormat("#%02d %-8s %-4s %s",
+                                   transitionRank, inst.symbol, tfName, stateLabel);
+            else
+               line = StringFormat("#%02d %-8s %-4s %s Sc%d S4=%.0f Δ%+d Age%d",
+                                   transitionRank, inst.symbol, tfName, stateLabel,
+                                   inst.score, TransitionRankingScore_STEP4(idx),
+                                   inst.delta, inst.age); 
             // clean-8：すっきりだけ、発射行に幅チェックを足す
             if(g_filterMode == 6)
                line += PostLaunchWidthText(idx);                                                  
@@ -2054,8 +2197,13 @@ if(InpEMAAlignEnable)
             if(g_filterMode == 6 && g_returnComp[idx] &&
                (dispState == CCOMP_STRONG_COMPRESSION || dispState == CCOMP_TIGHT_COMPRESSION))
                stateTxt5 = "発射→戻り圧縮";
-            line = StringFormat("%-9s %-4s %-9s Sc%d Δ%+d Age%d",
-               inst.symbol, tfName, stateTxt5, inst.score, inst.delta, inst.age);
+            // clean-9：すっきりでは、Sc / Δ / Age を出さない
+            if(g_filterMode == 6)
+               line = StringFormat("%-9s %-4s %-9s",
+                  inst.symbol, tfName, stateTxt5);
+            else
+               line = StringFormat("%-9s %-4s %-9s Sc%d Δ%+d Age%d",
+                  inst.symbol, tfName, stateTxt5, inst.score, inst.delta, inst.age);               
            }
 
          if(dispState != CCOMP_TRANSITION && (ShowImminenceInList || ShowEventInList))
@@ -2085,25 +2233,30 @@ if(InpEMAAlignEnable)
            }
         }
 
-      // 一覧の行に出来高情報を表示
-      if(VOL_ShowInList)
-         line += VOL_Text(g_vol[idx]);
+      // clean-10：すっきりでは VOL / TTM / RSI / ST / DON を出さない
+      // clean-9と同じ。すっきりは、銘柄 / 時間足 / 状態 / 幅 / H4強レンジだけ
+      if(g_filterMode != 6)
+        {
+         // 一覧の行に出来高情報を表示
+         if(VOL_ShowInList)
+            line += VOL_Text(g_vol[idx]);
 
-      // 一覧の行にTTM Squeeze情報を表示 (追加)
-      if(TTM_ShowInList)
-         line += TTM_Text(g_ttm[idx]);
+         // 一覧の行にTTM Squeeze情報を表示 (追加)
+         if(TTM_ShowInList)
+            line += TTM_Text(g_ttm[idx]);
 
-      // RSIダイバージェンス表示（追加）
-      if(RSI_ShowInList && g_rsi[idx].ready)
-         line += RSI_Text(g_rsi[idx]);
+         // RSIダイバージェンス表示（追加）
+         if(RSI_ShowInList && g_rsi[idx].ready)
+            line += RSI_Text(g_rsi[idx]);
 
-      // Supertrend表示（一覧には出さない推奨設定 / ST_ShowInList が有効な場合のみ表示）
-      if(ST_ShowInList)
-         line += ST_Text(g_st[idx]);
+         // Supertrend表示（一覧には出さない推奨設定 / ST_ShowInList が有効な場合のみ表示）
+         if(ST_ShowInList)
+            line += ST_Text(g_st[idx]);
 
-      // Donchian表示（一覧には出さない推奨設定 / DON_ShowInList が有効な場合のみ表示）
-      if(DON_ShowInList)
-         line += DON_Text(g_don[idx]);
+         // Donchian表示（一覧には出さない推奨設定 / DON_ShowInList が有効な場合のみ表示）
+         if(DON_ShowInList)
+            line += DON_Text(g_don[idx]);
+        }
 
       // EMA v2.0: 圧縮・強圧・超圧・発射・急変の全行にEMAサインを付ける
       // すっきりは、消す。一覧を、短くするため
@@ -2261,7 +2414,7 @@ if(InpEMAAlignEnable)
          ObjectSetInteger(0, moreName, OBJPROP_ANCHOR, ANCHOR_LEFT_UPPER);
         }
       ObjectSetInteger(0, moreName, OBJPROP_XDISTANCE, PanelX);
-      ObjectSetInteger(0, moreName, OBJPROP_YDISTANCE, PanelY + 34 + shown * 14);
+      ObjectSetInteger(0, moreName, OBJPROP_YDISTANCE, PanelY + 32 + shown * 16);
       ObjectSetString(0, moreName, OBJPROP_TEXT, StringFormat("...他 %d件", n - pageEnd));
       ObjectSetInteger(0, moreName, OBJPROP_COLOR, clrWheat);
      }
@@ -2383,6 +2536,8 @@ if(InpEMAAlignEnable)
          EXIT_Clear();
      }
 
+   DrawBBLines();
+   DrawPivotLines();
    DrawDetailPanel();
    DrawWolfeChart();
    DrawHarmonicChart();
@@ -2446,10 +2601,24 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       return;
      }
 
-   if(sparam == "CCOMP_Scan_BtnPrev")
+   // BtnPrev は削除済み。ここには何も残さない
+
+   if(sparam == "CCOMP_Scan_BtnBB")
      {
-      if(g_page > 0) g_page--; // 前へ。1ページ目なら、動かない
-      UpdateAndDraw();
+      g_bbOn = !g_bbOn;
+      GlobalVariableSet("CCOMP_UI_BB", g_bbOn ? 1.0 : 0.0);
+      DrawStatsPanel();
+      ChartRedraw(0);
+      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+      return;
+     }
+
+   if(sparam == "CCOMP_Scan_BtnPivot")
+     {
+      g_pivotOn = !g_pivotOn;
+      GlobalVariableSet("CCOMP_UI_PIVOT", g_pivotOn ? 1.0 : 0.0);
+      DrawStatsPanel();
+      ChartRedraw(0);
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
       return;
      }
@@ -2688,6 +2857,87 @@ int BottomScoreCalc(const int idx, string &reason)
          }
       }
    }   
+   
+      // BB/Pivot ボーナス：反転スコアだけに足す。圧縮スコアには足さない
+   // 近い = 価格と線の距離が 0.5 ATR以下
+   {
+    double atrB = 0.0;
+    double atrBufB[1];
+    if(CopyBuffer(g_scan[idx].atrHandle, 0, 1, 1, atrBufB) == 1)
+       atrB = atrBufB[0];
+    double pxB = iClose(g_scan[idx].symbol, g_scan[idx].tf, 1);
+    if(atrB > 0.0 && pxB > 0.0)
+      {
+       int bonusB = 0;
+       bool nearPivot = false;
+       bool nearBB200 = false;
+       bool nearBB20 = false;
+
+       // Pivot：前日 P / 週足 P のどちらかに近い
+       double piv = 0.0;
+       double ph = iHigh(g_scan[idx].symbol, PERIOD_D1, 1);
+       double pl = iLow(g_scan[idx].symbol, PERIOD_D1, 1);
+       double pc = iClose(g_scan[idx].symbol, PERIOD_D1, 1);
+       if(ph > 0.0 && pl > 0.0 && pc > 0.0)
+          piv = (ph + pl + pc) / 3.0;
+       if(piv > 0.0 && MathAbs(pxB - piv) <= 0.5 * atrB)
+          nearPivot = true;
+
+       // 週足Pivotと日足Pivotが重なったら、1回分だけ数える。あとで +5
+       bool overlapB = false;
+       double wHigh = iHigh(g_scan[idx].symbol, PERIOD_W1, 1);
+       double wLow = iLow(g_scan[idx].symbol, PERIOD_W1, 1);
+       double wClose = iClose(g_scan[idx].symbol, PERIOD_W1, 1);
+       if(wHigh > 0.0 && wLow > 0.0 && wClose > 0.0 && piv > 0.0)
+         {
+          double wpiv = (wHigh + wLow + wClose) / 3.0;
+          if(MathAbs(wpiv - piv) <= 0.5 * atrB && MathAbs(pxB - wpiv) <= 0.5 * atrB)
+             overlapB = true;
+         }
+
+       // BB200：今の時間足の200SMA
+       int hBB200 = iMA(g_scan[idx].symbol, g_scan[idx].tf, 200, 0, MODE_SMA, PRICE_CLOSE);
+       if(hBB200 != INVALID_HANDLE)
+         {
+          double bBuf[1];
+          if(CopyBuffer(hBB200, 0, 1, 1, bBuf) == 1 && bBuf[0] > 0.0)
+             if(MathAbs(pxB - bBuf[0]) <= 0.5 * atrB)
+                nearBB200 = true;
+          IndicatorRelease(hBB200);
+         }
+       // BB20：BB200と両方近いときは、BB200を優先。BB20だけのときだけ +5
+       int hBB20 = iMA(g_scan[idx].symbol, g_scan[idx].tf, 20, 0, MODE_SMA, PRICE_CLOSE);
+       if(hBB20 != INVALID_HANDLE)
+         {
+          double bBuf20[1];
+          if(CopyBuffer(hBB20, 0, 1, 1, bBuf20) == 1 && bBuf20[0] > 0.0)
+             if(MathAbs(pxB - bBuf20[0]) <= 0.5 * atrB)
+                nearBB20 = true;
+          IndicatorRelease(hBB20);
+         }
+
+       // 髭：直近の確定足に、髭がある
+       bool hasWickB = false;
+       WICK_Info wB;
+       if(WICK_Check(g_scan[idx].symbol, g_scan[idx].tf, 1, WickRangeMult, WickMinRatio, wB))
+          hasWickB = true;
+
+       if(nearPivot) bonusB += 10;
+       if(nearBB200) bonusB += 10;
+       else if(nearBB20) bonusB += 5;
+       if(nearPivot && nearBB200) bonusB += 5; // 両方近い
+       if(overlapB) bonusB += 5; // 週+日が重なる
+       if(hasWickB) bonusB += 5; // 髭あり
+       if(bonusB > 30) bonusB = 30; // 上限 +30
+
+       if(bonusB > 0)
+         {
+          score += bonusB;
+          reason += StringFormat("BB/Pivot+%d ", bonusB);
+         }
+      }
+   }
+   
    if(score > 100) score = 100;
    if(StringLen(reason) == 0) reason = "反転の形なし";
    return score;
@@ -2812,6 +3062,8 @@ void DrawDetailPanel()
       clrs[L]  = base; L++;
       }
 
+   if(!isClean)
+     {
       lines[L] = StringFormat("  Delta %+d : %s", inst.delta, GetDeltaExplanation(inst.delta));
       clrs[L]  = base; L++;
 
@@ -3233,6 +3485,7 @@ void DrawDetailPanel()
          clrs[L]  = clrWheat; L++;
         }
      }
+    } // ← if(!isClean) の終わり。Delta〜急変まで
 
    //--- AI予測 (2行表示)
    if(AI_Enable)
@@ -3263,6 +3516,8 @@ void DrawDetailPanel()
     clrs[L] = clrWheat; L++;
    }
    
+   if(!isClean)
+     {   
     // 30.14 STEP 2-6：解説パネルに、通貨強さ 1位〜8位、全部出す
     if(g_strength.IsReady())
       {
@@ -3396,6 +3651,7 @@ void DrawDetailPanel()
       lines[L] = "  使い方: ポジションの損切り線を赤帯まで、利確線を緑/青帯までドラッグ";
       clrs[L] = clrWhite; L++;
      }
+    } // ← if(!isClean) の終わり。通貨強さ〜EXITまで
 
    for(int j = 0; j < L; j++)
       SetDetailLine(j, L, lines[j], clrs[j]);
@@ -3432,7 +3688,7 @@ void DrawStatsPanel()
    // 前の、ハーモニックの、ボタンが、残ってたら、消す
    ObjectDelete(0, "CCOMP_Harm_BtnMode");
    // ページボタン
-   DrawUiButton("CCOMP_Scan_BtnPrev", StatsX + 528, "◀ 前へ", C'40,70,110');
+   // 「◀前へ」は削除。「次へ ▶」だけで1ページ目に戻る
    DrawUiButton("CCOMP_Scan_BtnNext", StatsX + 660, "次へ ▶", C'40,70,110');
 
    DrawUiButton("CCOMP_Scan_BtnFilter", StatsX,
@@ -3445,6 +3701,8 @@ void DrawStatsPanel()
                 g_logOn ? "ログ記録: ON" : "ログ記録: OFF",
                 g_logOn ? C'40,90,40' : C'110,40,40');
    DrawUiButton("CCOMP_Scan_BtnReport", StatsX + 396, "レポート出力", C'40,70,110');
+   DrawUiButton("CCOMP_Scan_BtnBB", StatsX + 792, g_bbOn ? "A:BB ON" : "A:BB OFF", g_bbOn ? C'40,90,40' : C'70,70,70');
+   DrawUiButton("CCOMP_Scan_BtnPivot", StatsX + 924, g_pivotOn ? "B:Pivot ON" : "B:Pivot OFF", g_pivotOn ? C'40,90,40' : C'70,70,70');
 
    if(g_filterMode == 6)
      {
