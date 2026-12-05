@@ -589,6 +589,17 @@ void TransitionRankingScore_STEP4_Detail(const int i, double &baseOut, double &s
    if(h4State4 == 2) h4Out = 5.0;
    else if(h4State4 == 1) h4Out = 2.0;   
   } 
+// clean-8：発射のあと、幅が戻ったか
+// 戻り = 発射後の高安幅が、ATRの0.5倍以下
+// 拡大 = それ以上。まだ12本待たなくても、その場で分かる
+string PostLaunchWidthText(const int i)
+  {
+   if(!g_verification[i].active) return "";
+   if(g_verification[i].startATR <= 0.0) return "";
+   double w = (g_verification[i].maxHigh - g_verification[i].minLow) / g_verification[i].startATR;
+   if(w <= 0.50) return " [幅戻り]";
+   return " [幅拡大]";
+  }  
 string TransitionRankingBrief(const int i)
   {
    double total = OutcomeStatGet(i, 0);
@@ -2031,7 +2042,10 @@ if(InpEMAAlignEnable)
             line = StringFormat("#%02d %-8s %-4s %s Sc%d S4=%.0f Δ%+d Age%d",
                                 transitionRank, inst.symbol, tfName, stateLabel,
                                 inst.score, TransitionRankingScore_STEP4(idx),
-                                inst.delta, inst.age);                    
+                                inst.delta, inst.age);  
+            // clean-8：すっきりだけ、発射行に幅チェックを足す
+            if(g_filterMode == 6)
+               line += PostLaunchWidthText(idx);                                                  
            }
          else
            {
