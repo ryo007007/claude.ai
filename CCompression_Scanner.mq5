@@ -179,6 +179,11 @@ bool            g_logOn      = true;
 bool            g_statsOn    = true;
 int             g_filterMode = 0; // 0=全部 1=発射 2=急変 3=超圧 4=強圧 5=圧縮
 int             g_page = 0; // 0=1ページ目、1=2ページ目...
+// 縦ボタン：右端パネルの位置。ドラッグで動かしたら、ここに覚える
+// X = 右端からの距離。大きいほど左に寄る
+// Y = 上端からの距離。大きいほど下に寄る
+int             g_btnPanelX = 10;
+int             g_btnPanelY = 20;
 bool            g_returnComp[]; // 発射→戻り圧縮か。true=発射から戻ってきた強圧・超圧
 int             g_returnCompBars[]; // 戻り圧縮を、あと何本残すか
 
@@ -1359,6 +1364,10 @@ void DrawBBLines()
 
 // BB/Pivot-1 修正：g_pivot のフィールド名を使わない
 // 前日足の高値・安値・終値から、その場で Pivot を計算する
+// BB/Pivot-2：週足Pivot + 日足Pivot
+// 週足は InpPivotWeekly / InpPivotWeekly_MaxTF を見る
+// 日足は InpPivotDaily / InpPivotDaily_MaxTF を見る
+// 今の時間足が MaxTF より大きい時間足なら、そのPivotは出さない
 void DrawPivotLines()
   {
    // Bボタン OFFなら、線を全部消して終わり
@@ -1368,41 +1377,114 @@ void DrawPivotLines()
       return;
      }
 
-   double prevHigh = iHigh(_Symbol, PERIOD_D1, 1);
-   double prevLow = iLow(_Symbol, PERIOD_D1, 1);
-   double prevClose = iClose(_Symbol, PERIOD_D1, 1);
-   if(prevHigh <= 0.0 || prevLow <= 0.0 || prevClose <= 0.0) return;
+   int curSec = PeriodSeconds((ENUM_TIMEFRAMES)_Period);
 
-   double p = (prevHigh + prevLow + prevClose) / 3.0;
-   double r1 = 2.0 * p - prevLow;
-   double s1 = 2.0 * p - prevHigh;
-   double r2 = p + (prevHigh - prevLow);
-   double s2 = p - (prevHigh - prevLow);
-
-   // P / R1 / R2 / S1 / S2 の5本だけ
-   string names[5];
-   double prices[5];
-   color  cols[5];
-   names[0] = "P";  prices[0] = p;  cols[0] = clrWhite;
-   names[1] = "R1"; prices[1] = r1; cols[1] = clrLightCoral;
-   names[2] = "R2"; prices[2] = r2; cols[2] = clrRed;
-   names[3] = "S1"; prices[3] = s1; cols[3] = clrLightGreen;
-   names[4] = "S2"; prices[4] = s2; cols[4] = clrLime;
-
-   for(int k = 0; k < 5; k++)
+   // --- 週足Pivot ---
+   // 週足Pivotを出す設定で、今の時間足が MaxTF 以下なら出す
+   if(InpPivot_Weekly && curSec <= PeriodSeconds(InpPivotWeekly_MaxTF))
      {
-      if(prices[k] <= 0.0) continue;
-      string obj = "CCOMP_Pivot_" + names[k];
-      if(ObjectFind(0, obj) < 0)
-         ObjectCreate(0, obj, OBJ_HLINE, 0, 0, prices[k]);
-      ObjectSetDouble(0, obj, OBJPROP_PRICE, prices[k]);
-      ObjectSetInteger(0, obj, OBJPROP_COLOR, cols[k]);
-      ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
-      ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
-      ObjectSetInteger(0, obj, OBJPROP_BACK, true);
-      ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
-      ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
+      double wHigh = iHigh(_Symbol, PERIOD_W1, 1);
+      double wLow = iLow(_Symbol, PERIOD_W1, 1);
+      double wClose = iClose(_Symbol, PERIOD_W1, 1);
+      if(wHigh > 0.0 && wLow > 0.0 && wClose > 0.0)
+        {
+         double wp = (wHigh + wLow + wClose) / 3.0;
+         double wr1 = 2.0 * wp - wLow;
+         double ws1 = 2.0 * wp - wHigh;
+         double wr2 = wp + (wHigh - wLow);
+         double ws2 = wp - (wHigh - wLow);
+
+         string wNames[5];
+         double wPrices[5];
+         color  wCols[5];
+         wNames[0] = "W_P";  wPrices[0] = wp;  wCols[0] = clrWhite;
+         wNames[1] = "W_R1"; wPrices[1] = wr1; wCols[1] = clrLightCoral;
+         wNames[2] = "W_R2"; wPrices[2] = wr2; wCols[2] = clrRed;
+         wNames[3] = "W_S1"; wPrices[3] = ws1; wCols[3] = clrLightGreen;
+         wNames[4] = "W_S2"; wPrices[4] = ws2; wCols[4] = clrLime;
+
+         for(int k = 0; k < 5; k++)
+           {
+            if(wPrices[k] <= 0.0) continue;
+            string obj = "CCOMP_Pivot_" + wNames[k];
+            if(ObjectFind(0, obj) < 0)
+               ObjectCreate(0, obj, OBJ_HLINE, 0, 0, wPrices[k]);
+            ObjectSetDouble(0, obj, OBJPROP_PRICE, wPrices[k]);
+            ObjectSetInteger(0, obj, OBJPROP_COLOR, wCols[k]);
+            ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+            ObjectSetInteger(0, obj, OBJPROP_WIDTH, 2);
+            ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+            ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
+           }
+        }
      }
+   else
+     {
+      // 週足Pivotを出さない設定なら、週足の線だけ消す
+      ObjectDelete(0, "CCOMP_Pivot_W_P");
+      ObjectDelete(0, "CCOMP_Pivot_W_R1");
+      ObjectDelete(0, "CCOMP_Pivot_W_R2");
+      ObjectDelete(0, "CCOMP_Pivot_W_S1");
+      ObjectDelete(0, "CCOMP_Pivot_W_S2");
+     }
+
+   // --- 日足Pivot ---
+   // 日足Pivotを出す設定で、今の時間足が MaxTF 以下なら出す
+   if(InpPivot_Daily && curSec <= PeriodSeconds(InpPivotDaily_MaxTF))
+     {
+      double prevHigh = iHigh(_Symbol, PERIOD_D1, 1);
+      double prevLow = iLow(_Symbol, PERIOD_D1, 1);
+      double prevClose = iClose(_Symbol, PERIOD_D1, 1);
+      if(prevHigh > 0.0 && prevLow > 0.0 && prevClose > 0.0)
+        {
+         double p = (prevHigh + prevLow + prevClose) / 3.0;
+         double r1 = 2.0 * p - prevLow;
+         double s1 = 2.0 * p - prevHigh;
+         double r2 = p + (prevHigh - prevLow);
+         double s2 = p - (prevHigh - prevLow);
+
+         string names[5];
+         double prices[5];
+         color  cols[5];
+         names[0] = "D_P";  prices[0] = p;  cols[0] = clrWhite;
+         names[1] = "D_R1"; prices[1] = r1; cols[1] = clrLightCoral;
+         names[2] = "D_R2"; prices[2] = r2; cols[2] = clrRed;
+         names[3] = "D_S1"; prices[3] = s1; cols[3] = clrLightGreen;
+         names[4] = "D_S2"; prices[4] = s2; cols[4] = clrLime;
+
+         for(int k = 0; k < 5; k++)
+           {
+            if(prices[k] <= 0.0) continue;
+            string obj = "CCOMP_Pivot_" + names[k];
+            if(ObjectFind(0, obj) < 0)
+               ObjectCreate(0, obj, OBJ_HLINE, 0, 0, prices[k]);
+            ObjectSetDouble(0, obj, OBJPROP_PRICE, prices[k]);
+            ObjectSetInteger(0, obj, OBJPROP_COLOR, cols[k]);
+            ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+            ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
+            ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+            ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+            ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
+           }
+        }
+     }
+   else
+     {
+      // 日足Pivotを出さない設定なら、日足の線だけ消す
+      ObjectDelete(0, "CCOMP_Pivot_D_P");
+      ObjectDelete(0, "CCOMP_Pivot_D_R1");
+      ObjectDelete(0, "CCOMP_Pivot_D_R2");
+      ObjectDelete(0, "CCOMP_Pivot_D_S1");
+      ObjectDelete(0, "CCOMP_Pivot_D_S2");
+     }
+
+   // 古い名前の線が残っていたら消す（前の版の P / R1 / R2 / S1 / S2）
+   ObjectDelete(0, "CCOMP_Pivot_P");
+   ObjectDelete(0, "CCOMP_Pivot_R1");
+   ObjectDelete(0, "CCOMP_Pivot_R2");
+   ObjectDelete(0, "CCOMP_Pivot_S1");
+   ObjectDelete(0, "CCOMP_Pivot_S2");
   }
 
 void UpdateAndDraw()
@@ -3037,6 +3119,35 @@ void DrawDetailPanel()
          clrs[L]  = h4ClrTop; L++;
       }
 
+   // すっきり：ここで終わり。タイトル + AI + 反転スコアだけ
+   if(isClean)
+     {
+      if(AI_Enable)
+        {
+         AI_Prediction aiPred;
+         if(AI_GetCurrentPrediction(aiPred))
+           {
+            lines[L] = StringFormat("  AI %s %.0f%%", AI_DirMark(aiPred.direction), aiPred.confidence);
+            clrs[L]  = (aiPred.confidence >= AI_HighConfidence) ? (aiPred.direction > 0 ? clrDodgerBlue : (aiPred.direction < 0 ? clrHotPink : clrWhite)) : clrWhite;
+            L++;
+           }
+        }
+      string bottomReasonC = "";
+      int bottomScoreC = BottomScoreCalc(idx, bottomReasonC);
+      lines[L] = StringFormat("  [反転スコア] %d/100  %s", bottomScoreC, bottomReasonC);
+      clrs[L] = (bottomScoreC >= 70 ? clrAqua : (bottomScoreC >= 50 ? clrYellow : clrWhite));
+      L++;
+
+      for(int j = 0; j < L; j++)
+         SetDetailLine(j, L, lines[j], clrs[j]);
+      for(int j = L; j < g_detailLineCount; j++)
+         ObjectDelete(0, "CCOMP_Scan_Detail_" + IntegerToString(j));
+      g_detailLineCount = L;
+      return;
+     }
+
+   if(!isClean)
+
    if(!isClean)
      {
       lines[L] = "  " + GetStateExplanation(inst.state);
@@ -3663,8 +3774,10 @@ void DrawDetailPanel()
 
 int g_statLineCount = 0;
 
-void DrawUiButton(const string name, const int x, const string text, const color bg)
+void DrawUiButton(const string name, const int idx, const string text, const color bg)
   {
+   // idx = 上から何番目か。0=一番上、1=2番目...
+   // 右端に縦に並べる。Xは全部同じ、Yだけ 24ずつ下げる
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
@@ -3676,8 +3789,8 @@ void DrawUiButton(const string name, const int x, const string text, const color
       ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, clrWheat);
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
      }
-   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, StatsY);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, g_btnPanelX);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, g_btnPanelY + idx * 24);
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
    ObjectSetInteger(0, name, OBJPROP_STATE, false);
@@ -3689,21 +3802,20 @@ void DrawStatsPanel()
    ObjectDelete(0, "CCOMP_Harm_BtnMode");
    // ページボタン
    // 「◀前へ」は削除。「次へ ▶」だけで1ページ目に戻る
-   DrawUiButton("CCOMP_Scan_BtnNext", StatsX + 660, "次へ ▶", C'40,70,110');
+   DrawUiButton("CCOMP_Scan_BtnNext", 0, "次へ ▶", C'40,70,110');
 
-   DrawUiButton("CCOMP_Scan_BtnFilter", StatsX,
+   DrawUiButton("CCOMP_Scan_BtnFilter", 1,
                 FilterModeText(),
                 g_filterMode == 0 ? C'40,70,110' : C'110,70,40');
-   DrawUiButton("CCOMP_Scan_BtnStats", StatsX + 132,
+   DrawUiButton("CCOMP_Scan_BtnStats", 2,
                 g_statsOn ? "検証パネル: 表示" : "検証パネル: 非表示",
                 g_statsOn ? C'40,90,40' : C'70,70,70');
-   DrawUiButton("CCOMP_Scan_BtnLog", StatsX + 264,
+   DrawUiButton("CCOMP_Scan_BtnLog", 3,
                 g_logOn ? "ログ記録: ON" : "ログ記録: OFF",
                 g_logOn ? C'40,90,40' : C'110,40,40');
-   DrawUiButton("CCOMP_Scan_BtnReport", StatsX + 396, "レポート出力", C'40,70,110');
-   DrawUiButton("CCOMP_Scan_BtnBB", StatsX + 792, g_bbOn ? "A:BB ON" : "A:BB OFF", g_bbOn ? C'40,90,40' : C'70,70,70');
-   DrawUiButton("CCOMP_Scan_BtnPivot", StatsX + 924, g_pivotOn ? "B:Pivot ON" : "B:Pivot OFF", g_pivotOn ? C'40,90,40' : C'70,70,70');
-
+   DrawUiButton("CCOMP_Scan_BtnReport", 4, "レポート出力", C'40,70,110');
+   DrawUiButton("CCOMP_Scan_BtnBB", 5, g_bbOn ? "A:BB ON" : "A:BB OFF", g_bbOn ? C'40,90,40' : C'70,70,70');
+   DrawUiButton("CCOMP_Scan_BtnPivot", 6, g_pivotOn ? "B:Pivot ON" : "B:Pivot OFF", g_pivotOn ? C'40,90,40' : C'70,70,70');
    if(g_filterMode == 6)
      {
       ObjectsDeleteAll(0, "CCOMP_Scan_Stat_");

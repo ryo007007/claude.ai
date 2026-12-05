@@ -34,7 +34,7 @@ input bool   EVL_ShowLabels  = true;        // 線の横に指標名を表示す
 input group "=== 指標リスト・ボタンの位置 ==="
 input ENUM_BASE_CORNER EVL_ListCorner = CORNER_RIGHT_LOWER; // リストを表示する隅
 input int    EVL_ListX       = 10;          // 隅からのX距離
-input int    EVL_ListY       = 60;          // 隅からのY距離(ボタンの上に表示)
+input int    EVL_ListY       = 82;          // 隅からのY距離(ボタンの上に表示)
 input int    EVL_ListMax     = 6;           // リストに表示する件数
 input int    EVL_BtnX        = 10;          // ボタンのX距離(隅からの距離)
 input int    EVL_BtnY        = 30;          // ボタンのY距離
@@ -339,7 +339,7 @@ void ClearList()
 //+------------------------------------------------------------------+
 //| ON/OFFボタン                                                       |
 //+------------------------------------------------------------------+
-void DrawButton(const string name, const int x, const string text, const color bg)
+void DrawButton(const string name, const int x, const int y, const string text, const color bg)
   {
    if(ObjectFind(0, name) < 0)
      {
@@ -354,7 +354,7 @@ void DrawButton(const string name, const int x, const string text, const color b
      }
    ObjectSetInteger(0, name, OBJPROP_CORNER, EVL_ListCorner);
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, EVL_BtnY);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
    ObjectSetInteger(0, name, OBJPROP_STATE, false);
@@ -362,10 +362,10 @@ void DrawButton(const string name, const int x, const string text, const color b
 
 void DrawButtons()
   {
-   DrawButton("EVL_BtnLines", EVL_BtnX,
+   DrawButton("EVL_BtnLines", EVL_BtnX, EVL_BtnY,
               g_linesOn ? "指標ライン: 表示" : "指標ライン: 非表示",
               g_linesOn ? C'40,90,40' : C'70,70,70');
-   DrawButton("EVL_BtnList", EVL_BtnX + 132,
+   DrawButton("EVL_BtnList", EVL_BtnX, EVL_BtnY + 24,
               g_listOn ? "指標リスト: 表示" : "指標リスト: 非表示",
               g_listOn ? C'40,90,40' : C'70,70,70');
   }
