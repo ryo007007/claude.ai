@@ -169,6 +169,7 @@ bool            g_statsOn    = true;
 int             g_filterMode = 0; // 0=全部 1=発射 2=急変 3=超圧 4=強圧 5=圧縮
 int             g_page = 0; // 0=1ページ目、1=2ページ目...
 bool            g_returnComp[]; // 発射→戻り圧縮か。true=発射から戻ってきた強圧・超圧
+int             g_returnCompBars[]; // 戻り圧縮を、あと何本残すか
 
 // 予兆スコア計算用
 int             g_immScore[];
@@ -984,6 +985,7 @@ int OnInit()
 
    ArrayResize(g_transitionHoldRemaining, g_scanTotal);
    ArrayResize(g_returnComp, g_scanTotal);
+   ArrayResize(g_returnCompBars, g_scanTotal);
    ArrayResize(g_hasUpdatedSinceInit, g_scanTotal);
    ArrayResize(g_lastTransitionLogBar, g_scanTotal);
    ArrayResize(g_verification, g_scanTotal);
@@ -1035,6 +1037,7 @@ int OnInit()
       g_don[tk].pos    = 0;
       g_transitionHoldRemaining[tk] = 0;
       g_returnComp[tk] = false;
+      g_returnCompBars[tk] = 0;
       g_hasUpdatedSinceInit[tk]     = false;
       g_lastTransitionLogBar[tk]    = 0;
       g_verification[tk].active     = false;
@@ -1273,11 +1276,30 @@ void UpdateAndDraw()
         {
          if(oldState == CCOMP_TRANSITION &&
             (g_scan[i].state == CCOMP_STRONG_COMPRESSION || g_scan[i].state == CCOMP_TIGHT_COMPRESSION))
+           {
             g_returnComp[i] = true;
+            g_returnCompBars[i] = 3; // 戻ってから、3本だけ、残す
+           }
+         else if(g_scan[i].state == CCOMP_STRONG_COMPRESSION || g_scan[i].state == CCOMP_TIGHT_COMPRESSION)
+           {
+            // 戻り圧縮のまま、新しい足が来たら、1本減らす
+            if(g_returnComp[i] && g_returnCompBars[i] > 0)
+              {
+               g_returnCompBars[i]--;
+               if(g_returnCompBars[i] <= 0)
+                  g_returnComp[i] = false; // 3本過ぎたら、普通の強圧・超圧に戻す
+              }
+           }
          else if(g_scan[i].state == CCOMP_TRANSITION)
+           {
             g_returnComp[i] = false;
+            g_returnCompBars[i] = 0;
+           }
          else if(g_scan[i].state == CCOMP_NORMAL)
+           {
             g_returnComp[i] = false;
+            g_returnCompBars[i] = 0;
+           }
         }
       if(updated)
         {
@@ -2019,7 +2041,7 @@ if(InpEMAAlignEnable)
                (dispState == CCOMP_STRONG_COMPRESSION || dispState == CCOMP_TIGHT_COMPRESSION))
                stateTxt5 = "発射→戻り圧縮";
             line = StringFormat("%-9s %-4s %-9s Sc%d Δ%+d Age%d",
-               inst.symbol, tfName, CCOMP_StateShortText(dispState), inst.score, inst.delta, inst.age);
+               inst.symbol, tfName, stateTxt5, inst.score, inst.delta, inst.age);
            }
 
          if(dispState != CCOMP_TRANSITION && (ShowImminenceInList || ShowEventInList))
@@ -2135,6 +2157,13 @@ if(InpEMAAlignEnable)
         {
          int rangeStateL = g_h4RangeState[siRangeL];
          int rangeDirL = g_h4RangeDir[siRangeL];
+         // clean-7：すっきりでは、H4強レンジだけ残す
+         if(g_filterMode == 6)
+           {
+            if(rangeStateL == 2)
+               line += " [H4強レンジ]";
+           }
+         else
          if(rangeStateL == 2)
             line += " [H4強レンジ]";
          else if(rangeStateL == 1)
@@ -2153,6 +2182,8 @@ if(InpEMAAlignEnable)
      }
      // STEP 1-2 修正：強い・弱いタグを、一番、前に、持ってくる
      // 後ろだと、行が長すぎて、画面の外に、行っちゃうから
+     // clean-7：すっきりでは、強↑・弱↓を出さない
+     if(g_filterMode != 6)
      {
       string symS = inst.symbol;
       if(StringLen(symS) == 6 && g_strength.IsReady())
