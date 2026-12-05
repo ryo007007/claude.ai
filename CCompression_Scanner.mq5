@@ -218,6 +218,9 @@ int    g_h4RangeDir[];       // A-3：トレンドの、向き。1=上昇 / -1=�
 double g_h4EMA_Prev = 0.0; // 10本前の、200EMA
 CCurrencyStrength g_strength; // 30.14 B案 H1 200EMA順位
 PIVOT_Result g_pivot[]; // BB/Pivot：通貨ごとのPivot計算結果
+datetime g_pivotBarTime = 0; // Pivotキャッシュ：最後に計算した足の時間
+string g_pivotCacheSymbol = ""; // Pivotキャッシュ：最後に計算した通貨
+ENUM_TIMEFRAMES g_pivotCacheTF = PERIOD_CURRENT; // Pivotキャッシュ：最後に計算した時間足
 bool g_bbOn = true;    // Aボタン：BB表示 ON/OFF
 bool g_pivotOn = true; // Bボタン：Pivot表示 ON/OFF
 int g_h1EMAHandles[]; // 30.14 修正：H1 200EMAのハンドルを使い回す
@@ -1122,6 +1125,10 @@ int OnInit()
    g_filterMode = GlobalVariableCheck("CCOMP_UI_FILTER") ? (int)GlobalVariableGet("CCOMP_UI_FILTER") : 0;
    g_bbOn = GlobalVariableCheck("CCOMP_UI_BB") ? (GlobalVariableGet("CCOMP_UI_BB") > 0.5) : true;
    g_pivotOn = GlobalVariableCheck("CCOMP_UI_PIVOT") ? (GlobalVariableGet("CCOMP_UI_PIVOT") > 0.5) : true;
+   if(GlobalVariableCheck("CCOMP_UI_BTNPANELX"))
+      g_btnPanelX = (int)GlobalVariableGet("CCOMP_UI_BTNPANELX");
+   if(GlobalVariableCheck("CCOMP_UI_BTNPANELY"))
+      g_btnPanelY = (int)GlobalVariableGet("CCOMP_UI_BTNPANELY");
 
    if(GlobalVariableCheck("CCOMP_UI_HARMDRAW"))
       g_harmDrawMode = (HARM_DRAW_MODE)(int)GlobalVariableGet("CCOMP_UI_HARMDRAW");
@@ -1296,71 +1303,64 @@ void DrawRow(const int r, const string text, const color clr)
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
   }
-
-// Aボタン：BBの中心線だけ引く。上下バンドは出さない
-// すっきりでも、ごちゃごちゃでも、同じ線
+     
 void DrawBBLines()
-  {
-   // Aボタン OFFなら、線を全部消して終わり
+{
    if(!g_bbOn)
      {
-      ObjectDelete(0, "CCOMP_BB_200");
-      ObjectDelete(0, "CCOMP_BB_20");
+      ObjectsDeleteAll(0, "CCOMP_BB_");
       return;
      }
 
+   // ハンドルは使い回す。毎回 iMA を作ると重くて固まる
+   static int h200 = INVALID_HANDLE;
+   static int h20  = INVALID_HANDLE;
+   if(h200 == INVALID_HANDLE)
+      h200 = iMA(_Symbol, PERIOD_CURRENT, 200, 0, MODE_SMA, PRICE_CLOSE);
+   if(h20 == INVALID_HANDLE)
+      h20 = iMA(_Symbol, PERIOD_CURRENT, 20, 0, MODE_SMA, PRICE_CLOSE);
+
    // BB200：中心線だけ
-   if(InpBB_Show200)
+   if(InpBB_Show200 && h200 != INVALID_HANDLE)
      {
-      int h200 = iMA(_Symbol, (ENUM_TIMEFRAMES)_Period, 200, 0, MODE_SMA, PRICE_CLOSE);
-      if(h200 != INVALID_HANDLE)
+      double buf[1];
+      if(CopyBuffer(h200, 0, 0, 1, buf) == 1 && buf[0] > 0.0)
         {
-         double buf[1];
-         if(CopyBuffer(h200, 0, 0, 1, buf) == 1 && buf[0] > 0.0)
-           {
-            string obj = "CCOMP_BB_200";
-            if(ObjectFind(0, obj) < 0)
-               ObjectCreate(0, obj, OBJ_HLINE, 0, 0, buf[0]);
-            ObjectSetDouble(0, obj, OBJPROP_PRICE, buf[0]);
-            ObjectSetInteger(0, obj, OBJPROP_COLOR, clrDodgerBlue);
-            ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
-            ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
-            ObjectSetInteger(0, obj, OBJPROP_BACK, true);
-            ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
-            ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
-           }
-         IndicatorRelease(h200);
+         string obj = "CCOMP_BB_200";
+         if(ObjectFind(0, obj) < 0)
+            ObjectCreate(0, obj, OBJ_HLINE, 0, 0, buf[0]);
+         ObjectSetDouble(0, obj, OBJPROP_PRICE, buf[0]);
+         ObjectSetInteger(0, obj, OBJPROP_COLOR, clrDodgerBlue);
+         ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+         ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
+         ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+         ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
         }
      }
    else
       ObjectDelete(0, "CCOMP_BB_200");
-
    // BB20：中心線だけ
-   if(InpBB_Show20)
+   if(InpBB_Show20 && h20 != INVALID_HANDLE)
      {
-      int h20 = iMA(_Symbol, (ENUM_TIMEFRAMES)_Period, 20, 0, MODE_SMA, PRICE_CLOSE);
-      if(h20 != INVALID_HANDLE)
+      double buf[1];
+      if(CopyBuffer(h20, 0, 0, 1, buf) == 1 && buf[0] > 0.0)
         {
-         double buf[1];
-         if(CopyBuffer(h20, 0, 0, 1, buf) == 1 && buf[0] > 0.0)
-           {
-            string obj = "CCOMP_BB_20";
-            if(ObjectFind(0, obj) < 0)
-               ObjectCreate(0, obj, OBJ_HLINE, 0, 0, buf[0]);
-            ObjectSetDouble(0, obj, OBJPROP_PRICE, buf[0]);
-            ObjectSetInteger(0, obj, OBJPROP_COLOR, clrOrange);
-            ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
-            ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
-            ObjectSetInteger(0, obj, OBJPROP_BACK, true);
-            ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
-            ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
-           }
-         IndicatorRelease(h20);
+         string obj = "CCOMP_BB_20";
+         if(ObjectFind(0, obj) < 0)
+            ObjectCreate(0, obj, OBJ_HLINE, 0, 0, buf[0]);
+         ObjectSetDouble(0, obj, OBJPROP_PRICE, buf[0]);
+         ObjectSetInteger(0, obj, OBJPROP_COLOR, clrOrange);
+         ObjectSetInteger(0, obj, OBJPROP_STYLE, STYLE_DOT);
+         ObjectSetInteger(0, obj, OBJPROP_WIDTH, 1);
+         ObjectSetInteger(0, obj, OBJPROP_BACK, true);
+         ObjectSetInteger(0, obj, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, obj, OBJPROP_HIDDEN, true);
         }
      }
    else
       ObjectDelete(0, "CCOMP_BB_20");
-  }
+}
 
 // BB/Pivot-1 修正：g_pivot のフィールド名を使わない
 // 前日足の高値・安値・終値から、その場で Pivot を計算する
@@ -1374,8 +1374,16 @@ void DrawPivotLines()
    if(!g_pivotOn)
      {
       ObjectsDeleteAll(0, "CCOMP_Pivot_");
+      g_pivotBarTime = 0;
+      g_pivotCacheSymbol = "";
       return;
      }
+
+   // Pivotキャッシュ：通貨・時間足・足の時間が同じなら、計算しない
+   // 週足・日足Pivotは前日・前週の確定足から作るから、同じ足の中では変わらない
+   datetime curBarTime = iTime(_Symbol, (ENUM_TIMEFRAMES)_Period, 0);
+   if(curBarTime == g_pivotBarTime && g_pivotCacheSymbol == _Symbol && g_pivotCacheTF == (ENUM_TIMEFRAMES)_Period)
+      return;
 
    int curSec = PeriodSeconds((ENUM_TIMEFRAMES)_Period);
 
@@ -1485,8 +1493,13 @@ void DrawPivotLines()
    ObjectDelete(0, "CCOMP_Pivot_R2");
    ObjectDelete(0, "CCOMP_Pivot_S1");
    ObjectDelete(0, "CCOMP_Pivot_S2");
-  }
 
+   // 計算完了：今の足を覚える
+   g_pivotBarTime = curBarTime;
+   g_pivotCacheSymbol = _Symbol;
+   g_pivotCacheTF = (ENUM_TIMEFRAMES)_Period;
+  }
+  
 void UpdateAndDraw()
   {
    datetime nowT = TimeCurrent();
@@ -2652,6 +2665,20 @@ void OnTimer()
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
   {
+   // 掴むところをドラッグしたら、7個まとめて動く
+   if(id == CHARTEVENT_OBJECT_DRAG && sparam == "CCOMP_Scan_BtnGrip")
+     {
+      long gx = ObjectGetInteger(0, sparam, OBJPROP_XDISTANCE);
+      long gy = ObjectGetInteger(0, sparam, OBJPROP_YDISTANCE);
+      g_btnPanelX = (int)gx;
+      g_btnPanelY = (int)gy + 20;
+      GlobalVariableSet("CCOMP_UI_BTNPANELX", (double)g_btnPanelX);
+      GlobalVariableSet("CCOMP_UI_BTNPANELY", (double)g_btnPanelY);
+      DrawStatsPanel();
+      ChartRedraw(0);
+      return;
+     }
+
    if(id != CHARTEVENT_OBJECT_CLICK) return;
 
    if(sparam == "CCOMP_Wick_BtnClear")
@@ -2687,10 +2714,12 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 
    if(sparam == "CCOMP_Scan_BtnBB")
      {
+      Print("BtnBB clicked: g_bbOn=", !g_bbOn);
       g_bbOn = !g_bbOn;
       GlobalVariableSet("CCOMP_UI_BB", g_bbOn ? 1.0 : 0.0);
-      DrawStatsPanel();
-      ChartRedraw(0);
+      if(!g_bbOn)
+         ObjectsDeleteAll(0, "CCOMP_BB_");
+      UpdateAndDraw();
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
       return;
      }
@@ -2699,8 +2728,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      {
       g_pivotOn = !g_pivotOn;
       GlobalVariableSet("CCOMP_UI_PIVOT", g_pivotOn ? 1.0 : 0.0);
-      DrawStatsPanel();
-      ChartRedraw(0);
+      g_pivotBarTime = 0; // ★ キャッシュを消して、押した瞬間に再計算
+      g_pivotCacheSymbol = "";
+      UpdateAndDraw();
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
       return;
      }
@@ -2724,7 +2754,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    if(sparam == "CCOMP_Scan_BtnReport")
      {
-      bool ok = SLG_WriteReport();
+      bool ok = SLG_WriteUnified();
       if(ok)
          Alert("検証レポートを出力しました: MQL5\\Files\\" + SLG_ReportPath());
       else
@@ -3788,6 +3818,7 @@ void DrawUiButton(const string name, const int idx, const string text, const col
       ObjectSetInteger(0, name, OBJPROP_COLOR, clrWhite);
       ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, clrWheat);
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, name, OBJPROP_ZORDER, 100);
      }
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, g_btnPanelX);
    ObjectSetInteger(0, name, OBJPROP_YDISTANCE, g_btnPanelY + idx * 24);
@@ -3802,6 +3833,46 @@ void DrawStatsPanel()
    ObjectDelete(0, "CCOMP_Harm_BtnMode");
    // ページボタン
    // 「◀前へ」は削除。「次へ ▶」だけで1ページ目に戻る
+   // 掴むところ：ここをドラッグすると、7個まとめて動く
+   {
+      string grip = "CCOMP_Scan_BtnGrip";
+      if(ObjectFind(0, grip) < 0)
+        {
+         ObjectCreate(0, grip, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, grip, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+         ObjectSetInteger(0, grip, OBJPROP_XSIZE, 128);
+         ObjectSetInteger(0, grip, OBJPROP_YSIZE, 16);
+         ObjectSetInteger(0, grip, OBJPROP_FONTSIZE, 8);
+         ObjectSetInteger(0, grip, OBJPROP_COLOR, clrWheat);
+         ObjectSetInteger(0, grip, OBJPROP_BORDER_COLOR, clrWheat);
+         ObjectSetInteger(0, grip, OBJPROP_SELECTABLE, true);
+         ObjectSetString(0, grip, OBJPROP_TEXT, "≡ スキャナー");
+        }
+      // 掴むところは、描画のたびに無理に戻さない
+      // 動いてたら、そっちが正。g_btnPanel の方を合わせる
+      {
+       long curGX = ObjectGetInteger(0, grip, OBJPROP_XDISTANCE);
+       long curGY = ObjectGetInteger(0, grip, OBJPROP_YDISTANCE);
+       if(curGX != g_btnPanelX || curGY != g_btnPanelY - 20)
+         {
+          // まだ作ったばかりで位置が 0,0 のときだけ、初期位置に置く
+          if(curGX == 0 && curGY == 0)
+            {
+             ObjectSetInteger(0, grip, OBJPROP_XDISTANCE, g_btnPanelX);
+             ObjectSetInteger(0, grip, OBJPROP_YDISTANCE, g_btnPanelY - 20);
+            }
+          else
+            {
+             g_btnPanelX = (int)curGX;
+             g_btnPanelY = (int)curGY + 20;
+             GlobalVariableSet("CCOMP_UI_BTNPANELX", (double)g_btnPanelX);
+             GlobalVariableSet("CCOMP_UI_BTNPANELY", (double)g_btnPanelY);
+            }
+         }
+      }
+      ObjectSetInteger(0, grip, OBJPROP_BGCOLOR, C'60,60,60');
+   }
+
    DrawUiButton("CCOMP_Scan_BtnNext", 0, "次へ ▶", C'40,70,110');
 
    DrawUiButton("CCOMP_Scan_BtnFilter", 1,
@@ -3813,7 +3884,7 @@ void DrawStatsPanel()
    DrawUiButton("CCOMP_Scan_BtnLog", 3,
                 g_logOn ? "ログ記録: ON" : "ログ記録: OFF",
                 g_logOn ? C'40,90,40' : C'110,40,40');
-   DrawUiButton("CCOMP_Scan_BtnReport", 4, "レポート出力", C'40,70,110');
+   DrawUiButton("CCOMP_Scan_BtnReport", 4, "CSV出力", C'40,70,110');
    DrawUiButton("CCOMP_Scan_BtnBB", 5, g_bbOn ? "A:BB ON" : "A:BB OFF", g_bbOn ? C'40,90,40' : C'70,70,70');
    DrawUiButton("CCOMP_Scan_BtnPivot", 6, g_pivotOn ? "B:Pivot ON" : "B:Pivot OFF", g_pivotOn ? C'40,90,40' : C'70,70,70');
    if(g_filterMode == 6)

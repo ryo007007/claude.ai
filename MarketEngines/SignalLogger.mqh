@@ -109,6 +109,7 @@ bool     SLG_on    = false;   // ログ記録のON/OFF(実行中に切り替え�
 //+------------------------------------------------------------------+
 string SLG_EventsPath()  { return SLG_Folder + "\\CCOMP_events.csv"; }
 string SLG_ResultsPath() { return SLG_Folder + "\\CCOMP_results.csv"; }
+string SLG_UnifiedPath() { return SLG_Folder + "\\CCOMP_unified.csv"; }
 string SLG_ReportPath()  { return SLG_Folder + "\\CCOMP_report.txt"; }
 
 //+------------------------------------------------------------------+
@@ -1323,6 +1324,106 @@ bool SLG_WriteReport()
    return true;
   }
 
+//+------------------------------------------------------------------+
+//| 統一CSV：1行 = 発射1回分。予測の修正に使うものだけ出す            |
+//|  STATE / START は出さない。結果が揃ったイベントだけ出す           |
+//+------------------------------------------------------------------+
+#define SLG_UNI_HEADER "日時,通貨,時間足,Score,セッション,H4,通貨強さ差,幅_あと_ATR,幅_今_ATR,戻り,結果,終了変化_ATR,最大変動_ATR,features"
+
+string SLG_FeatVal(const string feat, const string key)
+  {
+   int p = StringFind(feat, key + "=");
+   if(p < 0) return "";
+   int s = p + StringLen(key) + 1;
+   int e = StringFind(feat, ";", s);
+   if(e < 0) e = StringLen(feat);
+   return StringSubstr(feat, s, e - s);
+  }
+
+bool SLG_WriteUnified()
+  {
+   if(!SLG_ready) return false;
+
+   //--- results.csv から、イベントごとの最終本数(H最大)の結果を拾う
+   string rId[]; double rClose[]; double rMax[]; int rH[];
+   int rN = 0;
+   int hr = FileOpen(SLG_ResultsPath(), FILE_READ | FILE_TXT | FILE_ANSI | FILE_SHARE_READ | FILE_SHARE_WRITE);
+   if(hr != INVALID_HANDLE)
+     {
+      while(!FileIsEnding(hr))
+        {
+         string line = FileReadString(hr);
+         StringTrimLeft(line); StringTrimRight(line);
+         if(StringLen(line) == 0 || StringFind(line, "id,") == 0) continue;
+         string f[]; int n = StringSplit(line, ',', f);
+         if(n < 12) continue;
+         int H = (int)StringToInteger(f[7]);
+         // 同じidがあれば、Hが大きい方で上書き
+         int found = -1;
+         for(int i = 0; i < rN; i++) if(rId[i] == f[0]) { found = i; break; }
+         if(found < 0)
+           {
+            ArrayResize(rId, rN + 1); ArrayResize(rClose, rN + 1);
+            ArrayResize(rMax, rN + 1); ArrayResize(rH, rN + 1);
+            rId[rN] = f[0]; rClose[rN] = StringToDouble(f[8]);
+            rMax[rN] = StringToDouble(f[11]); rH[rN] = H; rN++;
+           }
+         else if(H > rH[found])
+           {
+            rClose[found] = StringToDouble(f[8]);
+            rMax[found] = StringToDouble(f[11]); rH[found] = H;
+           }
+        }
+      FileClose(hr);
+     }
+
+   FolderCreate(SLG_Folder);
+   int h = FileOpen(SLG_UnifiedPath(), FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_SHARE_READ | FILE_SHARE_WRITE);
+   if(h == INVALID_HANDLE) return false;
+   FileWriteString(h, SLG_UNI_HEADER + "\r\n");
+
+   int nEv = ArraySize(SLG_evId);
+   for(int e = 0; e < nEv; e++)
+     {
+      // BASE系は予測の修正に使わないので出さない
+      if(SLG_IsBaseType(SLG_evType[e])) continue;
+      int ri = -1;
+      for(int i = 0; i < rN; i++) if(rId[i] == SLG_evId[e]) { ri = i; break; }
+      if(ri < 0) continue; // まだ結果が無いものは出さない
+
+      string feat = SLG_evFeat[e];
+      string score = SLG_FeatVal(feat, "score");
+      if(score == "") score = SLG_FeatVal(feat, "Score");
+      string sess  = SLG_FeatVal(feat, "sess");
+      if(sess == "") sess = SLG_FeatVal(feat, "session");
+      string h4    = SLG_FeatVal(feat, "h4");
+      if(h4 == "") h4 = SLG_FeatVal(feat, "H4");
+      string cs    = SLG_FeatVal(feat, "cs");
+      if(cs == "") cs = SLG_FeatVal(feat, "csdiff");
+      string wAft  = SLG_FeatVal(feat, "w_after");
+      string wNow  = SLG_FeatVal(feat, "w_now");
+      string ret   = SLG_FeatVal(feat, "ret");
+      if(ret == "") ret = SLG_FeatVal(feat, "return");
+
+      // 結果：終了変化が基準以上ならブレイク、逆も同じ、どちらも無ければ不発
+      double thr = SLG_Thr(rH[ri]);
+      string res = "不発";
+      if(rClose[ri] >= thr) res = "上方ブレイク";
+      else if(rClose[ri] <= -thr) res = "下方ブレイク";
+      else if(rMax[ri] >= thr) res = "だまし";
+
+      string line = StringFormat("%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%.3f,%.3f,%s",
+        TimeToString(SLG_evTime[e], TIME_DATE | TIME_MINUTES),
+        SLG_evSym[e], SLG_TfText(SLG_evTf[e]),
+        score, sess, h4, cs, wAft, wNow, ret, res,
+        rClose[ri], rMax[ri], feat);
+      FileWriteString(h, line + "\r\n");
+     }
+   FileClose(h);
+   PrintFormat("統一CSVを出力しました: MQL5\\Files\\%s", SLG_UnifiedPath());
+   return true;
+  }
+
 //--- 自動出力(毎周期呼んでよい。ログ記録中のみ、SLG_ReportIntervalMin分ごとに出力)
 datetime g_slgLastReport = 0;
 
@@ -1340,6 +1441,6 @@ void SLG_AutoReport()
       return;
    g_slgLastReport = now;
    if(SLG_on)
-      SLG_WriteReport();
+      SLG_WriteUnified();
   }
 //+------------------------------------------------------------------+

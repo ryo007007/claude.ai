@@ -43,6 +43,8 @@ input int    EVL_BtnY        = 30;          // ボタンのY距離
 bool g_linesOn = true;
 bool g_listOn  = true;
 int  g_listLineCount = 0;
+int  g_evlBtnX = 10;
+int  g_evlBtnY = 30;
 
 //--- 時刻ごとにまとめた指標(同時刻の複数指標は1本の線にまとめる)
 datetime gTime[];
@@ -60,6 +62,12 @@ int OnInit()
 
    g_linesOn = GlobalVariableCheck("EVL_UI_LINES") ? (GlobalVariableGet("EVL_UI_LINES") > 0.5) : EVL_ShowLines;
    g_listOn  = GlobalVariableCheck("EVL_UI_LIST")  ? (GlobalVariableGet("EVL_UI_LIST")  > 0.5) : EVL_ShowList;
+   g_evlBtnX = EVL_BtnX;
+   g_evlBtnY = EVL_BtnY;
+   if(GlobalVariableCheck("EVL_UI_BTNX"))
+      g_evlBtnX = (int)GlobalVariableGet("EVL_UI_BTNX");
+   if(GlobalVariableCheck("EVL_UI_BTNY"))
+      g_evlBtnY = (int)GlobalVariableGet("EVL_UI_BTNY");
 
    EventSetTimer(1);
    return(INIT_SUCCEEDED);
@@ -362,10 +370,48 @@ void DrawButton(const string name, const int x, const int y, const string text, 
 
 void DrawButtons()
   {
-   DrawButton("EVL_BtnLines", EVL_BtnX, EVL_BtnY,
+     {
+      string evlGrip = "EVL_BtnGrip";
+      if(ObjectFind(0, evlGrip) < 0)
+        {
+         ObjectCreate(0, evlGrip, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, evlGrip, OBJPROP_XSIZE, 128);
+         ObjectSetInteger(0, evlGrip, OBJPROP_YSIZE, 16);
+         ObjectSetInteger(0, evlGrip, OBJPROP_FONTSIZE, 8);
+         ObjectSetInteger(0, evlGrip, OBJPROP_COLOR, clrWheat);
+         ObjectSetInteger(0, evlGrip, OBJPROP_BORDER_COLOR, clrWheat);
+         ObjectSetInteger(0, evlGrip, OBJPROP_SELECTABLE, true);
+         ObjectSetString(0, evlGrip, OBJPROP_TEXT, "≡ 指標");
+        }
+      ObjectSetInteger(0, evlGrip, OBJPROP_CORNER, EVL_ListCorner);
+      // 掴むところは、描画のたびに無理に戻さない
+      // 動いてたら、そっちが正。g_evlBtn の方を合わせる
+      {
+       long curGX = ObjectGetInteger(0, evlGrip, OBJPROP_XDISTANCE);
+       long curGY = ObjectGetInteger(0, evlGrip, OBJPROP_YDISTANCE);
+       if(curGX != g_evlBtnX || curGY != g_evlBtnY - 24)
+         {
+          if(curGX == 0 && curGY == 0)
+            {
+             ObjectSetInteger(0, evlGrip, OBJPROP_XDISTANCE, g_evlBtnX);
+             ObjectSetInteger(0, evlGrip, OBJPROP_YDISTANCE, g_evlBtnY - 24);
+            }
+          else
+            {
+             g_evlBtnX = (int)curGX;
+             g_evlBtnY = (int)curGY + 24;
+             GlobalVariableSet("EVL_UI_BTNX", (double)g_evlBtnX);
+             GlobalVariableSet("EVL_UI_BTNY", (double)g_evlBtnY);
+            }
+         }
+      }
+      ObjectSetInteger(0, evlGrip, OBJPROP_BGCOLOR, C'60,60,60');
+      ObjectSetInteger(0, evlGrip, OBJPROP_STATE, false);
+     }
+   DrawButton("EVL_BtnLines", g_evlBtnX, g_evlBtnY,
               g_linesOn ? "指標ライン: 表示" : "指標ライン: 非表示",
               g_linesOn ? C'40,90,40' : C'70,70,70');
-   DrawButton("EVL_BtnList", EVL_BtnX, EVL_BtnY + 24,
+   DrawButton("EVL_BtnList", g_evlBtnX, g_evlBtnY + 24,
               g_listOn ? "指標リスト: 表示" : "指標リスト: 非表示",
               g_listOn ? C'40,90,40' : C'70,70,70');
   }
@@ -387,6 +433,19 @@ void Redraw()
 //+------------------------------------------------------------------+
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
   {
+   // 掴むところをドラッグしたら、2個まとめて動く
+   if(id == CHARTEVENT_OBJECT_DRAG && sparam == "EVL_BtnGrip")
+     {
+      long gx = ObjectGetInteger(0, sparam, OBJPROP_XDISTANCE);
+      long gy = ObjectGetInteger(0, sparam, OBJPROP_YDISTANCE);
+      g_evlBtnX = (int)gx;
+      g_evlBtnY = (int)gy + 24;
+      GlobalVariableSet("EVL_UI_BTNX", (double)g_evlBtnX);
+      GlobalVariableSet("EVL_UI_BTNY", (double)g_evlBtnY);
+      Redraw();
+      return;
+     }
+
    if(id != CHARTEVENT_OBJECT_CLICK)
       return;
 
